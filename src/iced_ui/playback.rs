@@ -935,6 +935,11 @@ impl App {
     }
 
     pub fn set_album_rating(&mut self, album: u64, halves: u8) {
+        // Rated through another edition of the same record: change that rating too,
+        // so clearing it here does not leave the other edition's stars showing.
+        if let Some(other) = self.ratings.album_alias(album).filter(|&o| o != album) {
+            let _ = self.ratings.set_album(other, halves);
+        }
         if let Err(error) = self.ratings.set_album(album, halves) {
             log::warn!("No se pudo guardar la valoración de álbum: {error:#}");
             self.notify_toast(crate::i18n::t("could_not_save_the_album_rating"));

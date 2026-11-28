@@ -7,6 +7,14 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
+## [1.8.3]
+
+- Album stars show on every edition of a record: TIDAL lists one album under
+  several ids (editions, remasters, regions), so an album rated while playing
+  one edition showed no stars on the edition in the library. Ratings are matched
+  by title and artist across the albums Abyss knows, and rating any edition
+  updates the rated one.
+
 ## [1.8.2]
 
 - Lossless again: sessions created with the TV (device-code) sign-in now get

@@ -958,7 +958,33 @@ impl App {
     }
 
     /// Sort every loaded collection list by its chosen key.
+    /// Same record, another id: `title|artist` of every album this app knows
+    /// (history, library, open pages) → its rated id, for the albums shown
+    /// with an id that has no rating of its own.
+    fn refresh_album_aliases(&mut self) {
+        fn key(title: &str, artist: &str) -> String {
+            format!("{}|{}", title.trim().to_lowercase(), artist.trim().to_lowercase())
+        }
+        let mut known: Vec<(u64, String)> = self.history.iter().map(|e| (e.album_id, key(&e.album, &e.artist))).collect();
+        let mut albums: Vec<&crate::tidal::Album> = self.fav_albums.ready().map(|v| v.iter().collect()).unwrap_or_default();
+        albums.extend(self.albums.values().filter_map(|l| l.ready().map(|(a, _)| a)));
+        known.extend(albums.iter().map(|a| (a.id, key(&a.title, a.artists.first().map(|x| x.name.as_str()).unwrap_or("")))));
+        let mut rated: HashMap<String, u64> = HashMap::new();
+        for (id, k) in &known {
+            if *id != 0 && self.ratings.has_own_album_rating(*id) {
+                rated.entry(k.clone()).or_insert(*id);
+            }
+        }
+        let aliases = known
+            .into_iter()
+            .filter(|(id, _)| *id != 0 && !self.ratings.has_own_album_rating(*id))
+            .filter_map(|(id, k)| rated.get(&k).map(|&r| (id, r)))
+            .collect();
+        self.ratings.set_album_aliases(aliases);
+    }
+
     pub fn apply_sorts(&mut self) {
+        self.refresh_album_aliases();
         let (tk, td) = self.sort_of("tracks");
         let (ak, ad) = self.sort_of("albums");
         let (rk, rd) = self.sort_of("artists");
