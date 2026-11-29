@@ -52,7 +52,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
             // GPUI: a new track slides its title in, once per track
             // (`opacity(0.7 + 0.3 t).left((1 - t) * 3)` over `FAST`).
             let names = super::wash::appear(column![title, sub].spacing(3).width(Length::Fill), super::motion::FAST, track.id, 0.7, 3.0);
-            row![crossfaded_cover(track.cover(160), 42.0), names]
+            // The cover opens the cover itself, full size (not the full-screen player).
+            let big = track.cover(1280).or_else(|| track.cover(640)).unwrap_or_default();
+            let art = super::widgets::cover_gesture(
+                crossfaded_cover(track.cover(160), 42.0),
+                42.0,
+                super::widgets::cover_radius(42.0),
+                Message::OpenCover(big),
+            );
+            row![art, names]
                 .push((!local).then(|| {
                     super::widgets::glyph_button(
                         super::widgets::soft_glyph(

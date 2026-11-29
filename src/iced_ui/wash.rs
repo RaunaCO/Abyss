@@ -883,6 +883,39 @@ where
 
 // ------------------------------------------------------------------ paint offset
 
+/// `content` drawn scaled by `k(phase())` around its centre (a cover lifting
+/// under the pointer): paint only, the layout and hit-testing stay put.
+pub fn grown<'a, Message: 'a, Theme: 'a, Renderer>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+    k: impl Fn(Phase) -> f32 + 'a,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Renderer: renderer::Renderer + 'a,
+{
+    Element::new(Scaled {
+        content: content.into(),
+        transform: Box::new(move |p, bounds| {
+            let k = if motion::reduced() { 1.0 } else { k(p) };
+            ((1.0 - k).abs() >= 1e-4).then(|| motion::scale_about(k, bounds.center()))
+        }),
+    })
+}
+
+/// [`enter`] for something opened full screen: fades from `floor` while it
+/// grows from `scale` and rises `dy` px into place, once per opening.
+pub fn open_up<'a, Message: 'a, Theme: 'a, Renderer>(
+    content: impl Into<Element<'a, Message, Theme, Renderer>>,
+    dur: std::time::Duration,
+    floor: f32,
+    scale: f32,
+    dy: f32,
+) -> Element<'a, Message, Theme, Renderer>
+where
+    Renderer: renderer::Renderer + 'a,
+{
+    Element::new(Enter { content: content.into(), dur, key: 0, floor, shift: Vector::new(0.0, dy), scale, pivot: Pivot::CENTER })
+}
+
 /// `content` drawn moved by `offset(phase())` (a switch's knob): paint only,
 /// the layout and hit-testing stay where it rests.
 pub fn shifted<'a, Message: 'a, Theme: 'a, Renderer>(

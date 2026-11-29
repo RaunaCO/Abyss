@@ -7,6 +7,19 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
+## [1.8.4]
+
+- An album opened in the collection unfolds under its row (260 ms) and folds
+  away when closed (180 ms) instead of appearing at once.
+- The artist in the unfolded album only brightens under the pointer, like the
+  title (no underline).
+- Covers in the unfolded album and in the player bar answer the pointer: they
+  lift a little, dim and show the full-size glyph. A click opens the cover
+  full size, which grows into place; the full-screen player rises in too.
+- Lyrics no longer show dashed rules or specks under blurred lines after a
+  long session: the text atlas now uses even-sized cells and is wiped when it
+  starts over, so nothing of earlier lines shows through.
+
 ## [1.8.3]
 
 - Album stars show on every edition of a record: TIDAL lists one album under

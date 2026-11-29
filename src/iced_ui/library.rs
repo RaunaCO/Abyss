@@ -743,9 +743,13 @@ impl App {
     pub fn toggle_album_inline(&mut self, album: &Album) -> Task<Message> {
         if self.expanded_album == Some(album.id) {
             self.expanded_album = None;
+            self.album_folding = Some((album.id, Instant::now()));
             return Task::none();
         }
+        // Another album open folds away at once: only one moves at a time.
         self.expanded_album = Some(album.id);
+        self.expanded_album_at = Instant::now();
+        self.album_folding = None;
         self.expanded_album_height = 0.0;
         let id = album.id;
         if let std::collections::hash_map::Entry::Vacant(e) = self.albums.entry(id) {
