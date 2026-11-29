@@ -7,6 +7,18 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
+## [1.8.5]
+
+- Ratings, history, the queue and the TIDAL session no longer split into two
+  profiles. Abyss started from inside another packaged app (such as an
+  assistant's desktop app running commands) had its AppData writes redirected
+  by Windows to that app's private copy, so stars given in that session were
+  missing once Abyss was opened from the desktop. A start like that now checks
+  where its writes land and, when they land in a private copy, starts Abyss
+  again outside it. `Abyss --where` prints where they land.
+- `Abyss --ratings-audit` lists the collection's albums with and without a
+  rating (read only).
+
 ## [1.8.4]
 
 - An album opened in the collection unfolds under its row (260 ms) and folds

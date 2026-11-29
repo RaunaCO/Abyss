@@ -16,6 +16,7 @@ mod i18n;
 #[cfg(feature = "ui-iced")]
 mod iced_ui;
 mod local;
+mod package_escape;
 mod queue_store;
 mod ratings;
 mod recents;
@@ -133,6 +134,37 @@ fn main() {
             }
         }
         player.send(audio::Cmd::Stop);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--where") {
+        println!("{}", package_escape::describe());
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--ratings-audit") {
+        // Read only: which albums of the collection show no stars although a
+        // record of the same name is rated (another id / edition).
+        let settings = std::sync::Arc::new(parking_lot::Mutex::new(config::Settings::load()));
+        let t = tidal::Tidal::new(settings);
+        let ratings = ratings::Ratings::load().expect("ratings");
+        let history = history::load().unwrap_or_default();
+        let favs = t.favorite_albums().expect("favourite albums");
+        let rated: Vec<(&str, u64, u8)> = ratings.all().into_iter().filter(|(k, ..)| *k == "album").collect();
+        let names: std::collections::HashMap<u64, (String, String)> = history
+            .iter()
+            .map(|e| (e.album_id, (e.album.clone(), e.artist.clone())))
+            .chain(favs.iter().map(|a| (a.id, (a.title.clone(), a.artist_names()))))
+            .collect();
+        println!("collection: {} albums, rated albums: {}", favs.len(), rated.len());
+        for (_, id, halves) in &rated {
+            let in_coll = favs.iter().any(|a| a.id == *id);
+            let (title, artist) = names.get(id).cloned().unwrap_or_default();
+            println!("rated {id} ({halves}) in_collection={in_coll} «{title}» — {artist}");
+        }
+        for a in &favs {
+            if ratings.get_album(a.id) == 0 {
+                println!("unrated in collection: {} «{}» — {}", a.id, a.title, a.artist_names());
+            }
+        }
         return;
     }
     if args.get(1).map(String::as_str) == Some("--probe") {
@@ -294,6 +326,11 @@ fn main() {
         #[cfg(windows)]
         if std::env::var_os("WGPU_BACKEND").is_none() {
             std::env::set_var("WGPU_BACKEND", "dx12");
+        }
+        // Started inside another app's environment, writes to AppData would land
+        // in that app's private copy and vanish from the real profile.
+        if package_escape::hand_over_if_virtualized(&args) {
+            return;
         }
         // One copy per data folder: a second one would save over the first's
         // ratings, queue and settings (single_instance.rs).

@@ -270,6 +270,12 @@ pub fn portable_dir() -> Option<PathBuf> {
 
 static LEGACY_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// Whether this run keeps its data in a folder of its own (a test or
+/// side-by-side profile, or portable mode) rather than the user's profile.
+pub fn uses_own_data_dir() -> bool {
+    std::env::var_os("ABYSS_CONFIG_DIR").or_else(|| std::env::var_os("TIDE_CONFIG_DIR")).is_some() || portable_dir().is_some()
+}
+
 pub fn config_dir() -> PathBuf {
     // Tests and side-by-side runs can use their own settings, ratings and
     // recents instead of the user's.
