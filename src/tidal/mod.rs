@@ -1,6 +1,7 @@
 //! TIDAL API client (blocking; call it from background threads).
 
 pub mod dash;
+pub mod keep;
 pub mod lyrics;
 pub mod models;
 pub mod probe;
@@ -205,6 +206,16 @@ impl Tidal {
         if status.is_success() {
             self.store_tokens(code.epoch, &v, Some((id, secret)))?;
             self.load_session_at(code.epoch)?;
+            // The same account signed in on the TV flow (AAC only): go back to
+            // its kept web session, which gets FLAC (keep.rs).
+            let dir = crate::config::config_dir();
+            if let Some(kept) = keep::load_at(&dir) {
+                let mut s = self.settings.lock();
+                if keep::should_restore(&s, &kept) {
+                    keep::restore_into(&mut s, &kept);
+                    s.save();
+                }
+            }
             return Ok(PollResult::Done);
         }
         match v.get("error").and_then(Value::as_str) {
@@ -240,7 +251,25 @@ impl Tidal {
             }
         }
         s.save();
+        // The web (lossless) session is also kept apart (keep.rs).
+        keep::save_at(&crate::config::config_dir(), &s, now());
         Ok(())
+    }
+
+    /// Refreshes the web (lossless) session when TIDAL has not handed out
+    /// tokens for it for a day, so an idle session never expires (keep.rs).
+    pub fn keep_alive(&self) {
+        let due = {
+            let s = self.settings.lock();
+            keep::is_web(&s)
+                && keep::load_at(&crate::config::config_dir()).is_none_or(|k| now() >= k.saved_at.saturating_add(keep::KEEP_ALIVE))
+        };
+        if due {
+            let _g = self.refresh_lock.lock();
+            if let Err(error) = self.refresh() {
+                log::warn!("could not refresh the lossless session (kept, tried again later): {error:#}");
+            }
+        }
     }
 
     fn refresh(&self) -> Result<()> {
@@ -289,6 +318,7 @@ impl Tidal {
 
     /// Fill user id, country and name from the current session.
     pub fn load_session(&self) -> Result<()> {
+        self.keep_alive();
         self.load_session_at(self.session_epoch.load(Ordering::Relaxed))
     }
 
@@ -335,6 +365,8 @@ impl Tidal {
         s.user_picture = None;
         s.user_email = None;
         s.save();
+        // Signing out on purpose also forgets the kept web session.
+        keep::forget_at(&crate::config::config_dir());
     }
 
     fn user_id(&self) -> Result<u64> {

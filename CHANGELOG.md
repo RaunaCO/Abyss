@@ -7,6 +7,16 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
+## [1.8.6]
+
+- The web (lossless) sign-in stays for good. It is also kept in a file of its
+  own (`lossless-session.bin`, encrypted with DPAPI like the settings' tokens),
+  written only when TIDAL hands out new tokens for it. When the settings lose
+  it (a stale copy saved over them, a damaged file) or a TV sign-in of the same
+  account replaces it with an AAC-only session, Abyss puts it back. An idle
+  session is refreshed at least once a day so TIDAL never expires it. Only
+  signing out on purpose forgets it.
+
 ## [1.8.5]
 
 - Ratings, history, the queue and the TIDAL session no longer split into two

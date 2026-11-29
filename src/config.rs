@@ -416,6 +416,10 @@ impl Settings {
             // Plaintext tokens from an older version: rewrite them protected.
             s.save();
         }
+        // The web (lossless) session lost from the settings comes back (tidal/keep.rs).
+        if crate::tidal::keep::reconcile_at(&config_dir(), &mut s, crate::history::unix_now()) {
+            s.save();
+        }
         if let Some(blob) = s.lastfm_protected_session.take() {
             s.lastfm_session = unprotect_text(&blob);
             if s.lastfm_session.is_none() {
