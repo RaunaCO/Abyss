@@ -299,6 +299,10 @@ pub struct App {
     pub filter: String,
     pub expanded_album: Option<u64>,
     pub expanded_album_height: f32,
+    /// When the expanded album started unfolding.
+    pub expanded_album_at: Instant,
+    /// The album folding away after being closed, and since when.
+    pub album_folding: Option<(u64, Instant)>,
     pub sort_ranks: HashMap<&'static str, HashMap<String, i64>>,
     pub lib_queries: HashMap<&'static str, String>,
     pub ratings: crate::ratings::Ratings,
@@ -787,6 +791,8 @@ impl App {
             filter: String::new(),
             expanded_album: None,
             expanded_album_height: 0.0,
+            expanded_album_at: Instant::now() - motion::UNFOLD,
+            album_folding: None,
             sort_ranks: HashMap::new(),
             lib_queries: HashMap::new(),
             ratings,

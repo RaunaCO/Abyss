@@ -507,6 +507,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         art_layers.push(container(heart).center(size).into());
     }
     let artwork = mouse_area(stack(art_layers).width(size).height(size)).on_double_click(Message::CoverDoubleClick);
+    let artwork = super::wash::open_up(artwork, super::motion::UNFOLD, 1.0, 0.94, 0.0);
     // The title and the artists, two lines each at most, ending in "…" when
     // longer; the lines are 1.2 em apart whatever the size.
     let (title_size, artist_size) = title_sizes(vw, vh);
@@ -596,6 +597,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .into()
     };
+    // Opening it: everything rises into place over the flowing background
+    // (which is there at once) and the cover grows in. Only the cover is
+    // scaled: the lyrics and the glass are GPU primitives, which follow a
+    // move but not a change of size.
+    let layout = super::wash::open_up(layout, super::motion::UNFOLD, 0.25, 1.0, 16.0);
     stack![shader(backdrop).width(Length::Fill).height(Length::Fill), layout].width(Length::Fill).height(Length::Fill).into()
 }
 

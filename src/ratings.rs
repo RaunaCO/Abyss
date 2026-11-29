@@ -178,6 +178,20 @@ mod tests {
     }
 
     #[test]
+    fn another_edition_of_a_rated_album_shows_its_rating() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut ratings = Ratings::load_at(dir.path())?;
+        ratings.set_at(dir.path(), "album", 75669905, 8)?;
+        assert_eq!(ratings.get_album(155744215), 0);
+        ratings.set_album_aliases(HashMap::from([(155744215, 75669905)]));
+        assert_eq!(ratings.get_album(155744215), 8, "shown through the edition that was rated");
+        assert!(!ratings.has_own_album_rating(155744215));
+        ratings.set_at(dir.path(), "album", 155744215, 6)?;
+        assert_eq!(ratings.get_album(155744215), 6, "its own rating wins");
+        Ok(())
+    }
+
+    #[test]
     fn a_cleared_rating_stays_cleared_through_the_journal() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut ratings = Ratings::load_at(dir.path())?;
@@ -243,6 +257,9 @@ pub struct Ratings {
     dir: Option<PathBuf>,
     /// The database was read at start; false while the mirror stands in for it.
     from_db: bool,
+    /// TIDAL lists one record under several ids (editions): an album shown
+    /// with one id and rated with another shows that rating (`set_album_aliases`).
+    album_aliases: HashMap<u64, u64>,
 }
 
 /// How a change was kept.
@@ -382,7 +399,21 @@ impl Ratings {
     }
 
     pub fn get_album(&self, album: u64) -> u8 {
-        self.albums.get(&album).copied().unwrap_or(0)
+        self.albums.get(&album).or_else(|| self.album_aliases.get(&album).and_then(|rated| self.albums.get(rated))).copied().unwrap_or(0)
+    }
+
+    /// Whether this album id has its own rating (not one of another edition).
+    pub fn has_own_album_rating(&self, album: u64) -> bool {
+        self.albums.contains_key(&album)
+    }
+
+    /// The rated edition an album id stands for, if any.
+    pub fn album_alias(&self, album: u64) -> Option<u64> {
+        self.album_aliases.get(&album).copied()
+    }
+
+    pub fn set_album_aliases(&mut self, aliases: HashMap<u64, u64>) {
+        self.album_aliases = aliases;
     }
 
     /// Whether some changes still wait for the database.

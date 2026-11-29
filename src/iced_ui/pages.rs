@@ -1951,8 +1951,12 @@ fn album_grid<'a>(app: &'a App, shown: &[usize], width: f32) -> Element<'a, Mess
     let (cols, card_w) = grid_metrics(width);
     let h = card_height(card_w);
     let albums = &app.lib_albums;
-    let expanded = app.expanded_album.and_then(|id| shown.iter().position(|&i| albums[i].id == id));
-    let Some(pos) = expanded else {
+    // The open album unfolds; a closed one folds away before the grid closes up.
+    let unfolding = app.expanded_album.map(|id| (id, app.expanded_album_at, true));
+    let folding =
+        app.album_folding.filter(|(_, at)| at.elapsed() < super::motion::FOLD && !super::motion::reduced()).map(|(id, at)| (id, at, false));
+    let expanded = unfolding.or(folding).and_then(|(id, at, open)| shown.iter().position(|&i| albums[i].id == id).map(|p| (p, at, open)));
+    let Some((pos, at, open)) = expanded else {
         return virtual_grid(app, shown.len(), width, app.lib_bar_h, |i| Item::Album(albums[shown[i]].clone()));
     };
     let er = pos / cols;
@@ -1968,7 +1972,7 @@ fn album_grid<'a>(app: &'a App, shown: &[usize], width: f32) -> Element<'a, Mess
     let grid_w = cols as f32 * card_w + cols.saturating_sub(1) as f32 * theme::GAP;
     // Centre of the clicked card, where the panel's tip points (GPUI).
     let tip_cx = (pos % cols) as f32 * (card_w + theme::GAP) + card_w / 2.0;
-    let detail = iced::widget::sensor(album_inline(app, album, grid_w, tip_cx))
+    let detail = iced::widget::sensor(super::panel_motion::unfold(album_inline(app, album, grid_w, tip_cx), at, open))
         .key(id)
         .anticipate(400)
         .on_resize(move |size| Message::InlineAlbumSized(id, size.height));
@@ -2037,13 +2041,20 @@ fn album_inline<'a>(app: &'a App, album: &Album, grid_w: f32, tip_cx: f32) -> El
     let year = if album.year().is_empty() { String::new() } else { format!("{} · ", album.year()) };
     let meta = crate::i18n::text("tracks.count_duration", &[year, count.to_string(), fmt_long(total)]);
     let artist = line(album.artist_names(), 13.0, theme::text_secondary());
-    let artist = match album.artists.first().filter(|a| a.id != 0) {
-        Some(a) => widgets::text_link(artist, Message::Navigate(Page::Artist(a.id))),
+    // The artist answers the pointer as the title does: it only brightens.
+    let artist: Element<'a, Message> = match album.artists.first().filter(|a| a.id != 0) {
+        Some(a) => mouse_area(super::wash::track(artist.live(|rest| theme::lerp(rest, theme::text(), super::wash::phase().hover))))
+            .on_press(Message::Navigate(Page::Artist(a.id)))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into(),
         _ => artist.into(),
     };
-    let art = mouse_area(cover(album.cover(640), cover_size, false))
-        .on_press(Message::OpenCover(album.cover(1280).or_else(|| album.cover(640)).unwrap_or_default()))
-        .interaction(iced::mouse::Interaction::Pointer);
+    let art = widgets::cover_gesture(
+        cover(album.cover(640), cover_size, false),
+        cover_size,
+        widgets::cover_radius(cover_size),
+        Message::OpenCover(album.cover(1280).or_else(|| album.cover(640)).unwrap_or_default()),
+    );
     let title = mouse_area(super::wash::track(
         container(text(album.title.clone()).size(scale::TYPE_HEADING).font(widgets::bold()).style(|_| text::Style {
             color: Some(theme::lerp(theme::text(), theme::text_secondary(), 0.35 * (1.0 - super::wash::phase().hover))),
@@ -2233,7 +2244,9 @@ pub fn cover_overlay<'a>(app: &'a App, url: &'a str) -> Element<'a, Message> {
         None => widgets::loading_dots(),
     };
     let back = mouse_area(super::liquid_glass::cover_backdrop()).on_press(Message::CloseCover);
-    let cover = container(iced::widget::opaque(container(img).center(side))).center(Length::Fill);
+    // Opens with a little pop: grows from 92 % and rises into place.
+    let img = super::wash::open_up(container(img).center(side), super::motion::PANEL, 0.0, 0.92, 10.0);
+    let cover = container(iced::widget::opaque(img)).center(Length::Fill);
     stack![back, cover].into()
 }
 

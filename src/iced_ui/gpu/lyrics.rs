@@ -582,6 +582,29 @@ impl shader::Pipeline for Pipeline {
     }
 }
 
+impl Pipeline {
+    /// Clear the sharp atlas, the blur scratch and every blurred level.
+    fn wipe(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let sharp_view = self.sharp.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lyrics wipe") });
+        for view in std::iter::once(&sharp_view).chain(std::iter::once(&self.temp_view)).chain(self.level_views.iter()) {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("lyrics wipe"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+        queue.submit(Some(encoder.finish()));
+    }
+}
+
 /// A line rasterised at the physical size: coverage, width, height.
 fn rasterize(swash: &mut ct::SwashCache, key: &LineKey, scale: f32, pad: u32) -> (Vec<u8>, u32, u32) {
     let font = key.font_centi as f32 / 100.0 * scale;
@@ -594,8 +617,12 @@ fn rasterize(swash: &mut ct::SwashCache, key: &LineKey, scale: f32, pad: u32) ->
     buffer.set_text(fs, &key.text, &attrs, ct::Shaping::Advanced, None);
     buffer.shape_until_scroll(fs, false);
     let line_w = buffer.layout_runs().map(|r| r.line_w).fold(0.0_f32, f32::max);
-    let w = (line_w.ceil() as u32 + 2 * pad).max(2);
-    let h = (line_h.ceil() as u32 + 2 * pad).max(2);
+    // Even sizes: the atlas hands out even cells and the blurred copies are
+    // at half resolution, so an odd size would leave a column or row of the
+    // cell unwritten, still holding a line the atlas held before it was
+    // restarted, and the blur would draw it as a dashed rule under the line.
+    let w = (line_w.ceil() as u32 + 2 * pad).max(2).next_multiple_of(2);
+    let h = (line_h.ceil() as u32 + 2 * pad).max(2).next_multiple_of(2);
     let mut px = vec![0u8; (w * h) as usize];
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
@@ -685,9 +712,12 @@ impl shader::Primitive for LyricsPrimitive {
             if !full || attempt == 1 {
                 break;
             }
-            // The atlas is full: start it again with only what is visible now.
+            // The atlas is full: start it again with only what is visible now,
+            // on wiped textures (nothing of the old lines may show through the
+            // edges of the new cells). Submitted before this frame's uploads.
             pipeline.atlas.clear();
             pipeline.slots.clear();
+            pipeline.wipe(device, queue);
         }
 
         // 2. Blur what was just uploaded (three levels, two passes each).

@@ -30,7 +30,7 @@ impl App {
                 Task::none()
             }
             Message::InlineAlbumSized(id, height) => {
-                if self.expanded_album == Some(id) {
+                if self.expanded_album == Some(id) || self.album_folding.is_some_and(|(f, _)| f == id) {
                     self.expanded_album_height = height;
                 }
                 Task::none()

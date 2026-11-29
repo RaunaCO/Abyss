@@ -25,6 +25,7 @@
 //! | Dialog enter | [`PANEL`] 195 ms from [`ENTER_SCALE`] at the centre | quartic | `wash::enter` |
 //! | Page change | [`PANEL`] 195 ms: fade + 26 px slide from the side it comes from | quartic | `panel_motion::slide`, `pages::PageFade` |
 //! | Queue / lyrics panel, sidebar | [`PANEL`] 195 ms, reversible from where it is (sidebar folds after [`SIDEBAR_CLOSE_DELAY`]) | quartic | `panel_motion::Reveal` |
+//! | Album unfolding in the collection | [`UNFOLD`] 260 ms open / [`FOLD`] 180 ms close: height grows while the pane drops 18 px into place | cubic ([`ease_out_soft`]) | `panel_motion::unfold` |
 //! | Toast | [`PANEL`] 195 ms, rises 8 px | quartic | `wash::rise` |
 //! | Track info on a new track | [`FAST`] 91 ms from 70 % and 3 px; a skip mid-way continues from where it is | quartic | `wash::appear` |
 //! | Bar cover on a new track | [`COVER_FADE`] 195 ms cross-fade over the previous cover | quartic | `player_bar` |
@@ -54,6 +55,12 @@ pub const PRESS_OUT: Duration = CONTROL;
 /// on screen at once and the rest settles within 40 ms. A press is never a
 /// delay curve.
 pub const PRESS_LEAD: f32 = 0.25;
+
+/// The collection's album unfolding under its row: long enough to read as a
+/// drop (a quartic over [`PANEL`] would be all but a jump for 400 px), still
+/// quick; folding back is an answer and goes faster.
+pub const UNFOLD: Duration = Duration::from_millis(260);
+pub const FOLD: Duration = Duration::from_millis(180);
 
 /// The bar's cover cross-fading into the next track's.
 pub const COVER_FADE: Duration = PANEL;

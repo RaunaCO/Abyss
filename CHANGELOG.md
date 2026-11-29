@@ -7,6 +7,49 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
+## [1.8.6]
+
+- The web (lossless) sign-in stays for good. It is also kept in a file of its
+  own (`lossless-session.bin`, encrypted with DPAPI like the settings' tokens),
+  written only when TIDAL hands out new tokens for it. When the settings lose
+  it (a stale copy saved over them, a damaged file) or a TV sign-in of the same
+  account replaces it with an AAC-only session, Abyss puts it back. An idle
+  session is refreshed at least once a day so TIDAL never expires it. Only
+  signing out on purpose forgets it.
+
+## [1.8.5]
+
+- Ratings, history, the queue and the TIDAL session no longer split into two
+  profiles. Abyss started from inside another packaged app (such as an
+  assistant's desktop app running commands) had its AppData writes redirected
+  by Windows to that app's private copy, so stars given in that session were
+  missing once Abyss was opened from the desktop. A start like that now checks
+  where its writes land and, when they land in a private copy, starts Abyss
+  again outside it. `Abyss --where` prints where they land.
+- `Abyss --ratings-audit` lists the collection's albums with and without a
+  rating (read only).
+
+## [1.8.4]
+
+- An album opened in the collection unfolds under its row (260 ms) and folds
+  away when closed (180 ms) instead of appearing at once.
+- The artist in the unfolded album only brightens under the pointer, like the
+  title (no underline).
+- Covers in the unfolded album and in the player bar answer the pointer: they
+  lift a little, dim and show the full-size glyph. A click opens the cover
+  full size, which grows into place; the full-screen player rises in too.
+- Lyrics no longer show dashed rules or specks under blurred lines after a
+  long session: the text atlas now uses even-sized cells and is wiped when it
+  starts over, so nothing of earlier lines shows through.
+
+## [1.8.3]
+
+- Album stars show on every edition of a record: TIDAL lists one album under
+  several ids (editions, remasters, regions), so an album rated while playing
+  one edition showed no stars on the edition in the library. Ratings are matched
+  by title and artist across the albums Abyss knows, and rating any edition
+  updates the rated one.
+
 ## [1.8.2]
 
 - Lossless again: sessions created with the TV (device-code) sign-in now get

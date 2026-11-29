@@ -334,6 +334,170 @@ impl<Message> Widget<Message, Theme, Renderer> for Slide<'_, Message> {
     }
 }
 
+/// Content that unfolds downwards (the collection's album under its row):
+/// its height grows from nothing to its own while it drops a few px into
+/// place, clipped to the room it has so far; `open == false` folds it away.
+/// At rest it draws unclipped (the pane's shadow reaches past its bounds).
+pub fn unfold<'a, Message: 'a>(content: Element<'a, Message>, started: Instant, open: bool) -> Element<'a, Message> {
+    Element::new(Unfold { content, started, open })
+}
+
+struct Unfold<'a, Message> {
+    content: Element<'a, Message>,
+    started: Instant,
+    open: bool,
+}
+
+impl<Message> Unfold<'_, Message> {
+    const DROP: f32 = 18.0;
+
+    fn duration(&self) -> Duration {
+        if self.open {
+            motion::UNFOLD
+        } else {
+            motion::FOLD
+        }
+    }
+
+    /// The share of its height shown at `now` (1 at rest when open).
+    fn fraction(&self, now: Instant) -> f32 {
+        let target = f32::from(self.open);
+        if motion::reduced() {
+            return target;
+        }
+        let e = motion::ease_out_soft(motion::progress(self.started, now, self.duration()));
+        if self.open {
+            e
+        } else {
+            1.0 - e
+        }
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        !motion::reduced() && now < self.started + self.duration()
+    }
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<bool>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(false)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(self.content.as_widget().size().width, Length::Shrink)
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let now = Instant::now();
+        *tree.state.downcast_mut::<bool>() = !self.moving(now);
+        let child = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        let full = child.size();
+        layout::Node::with_children(Size::new(full.width, full.height * self.fraction(now)), vec![child])
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout.child(0), renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Event::Window(window::Event::RedrawRequested(at)) = event {
+            if self.moving(*at) {
+                shell.invalidate_layout();
+                shell.request_redraw();
+            } else if !*tree.state.downcast_ref::<bool>() {
+                // One last layout at the resting height.
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+        }
+        let Some(clip) = layout.bounds().intersection(viewport) else { return };
+        let cursor = if cursor.is_over(clip) { cursor } else { mouse::Cursor::Unavailable };
+        self.content.as_widget_mut().update(&mut tree.children[0], event, layout.child(0), cursor, renderer, clipboard, shell, &clip);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        match layout.bounds().intersection(viewport).filter(|clip| cursor.is_over(*clip)) {
+            Some(clip) => self.content.as_widget().mouse_interaction(&tree.children[0], layout.child(0), cursor, &clip, renderer),
+            None => mouse::Interaction::None,
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let now = Instant::now();
+        let f = self.fraction(now);
+        let child = layout.child(0);
+        if !self.moving(now) {
+            if f > 0.0 {
+                self.content.as_widget().draw(&tree.children[0], renderer, theme, style, child, cursor, viewport);
+            }
+            return;
+        }
+        let bounds = layout.bounds();
+        if bounds.height < 0.5 {
+            return;
+        }
+        // Clipped to the room so far; wide enough for the pane's side shadow.
+        let room = Rectangle { x: bounds.x - 40.0, width: bounds.width + 80.0, ..bounds };
+        let Some(clip) = room.intersection(viewport) else { return };
+        let dy = -(1.0 - f) * Self::DROP;
+        use iced::advanced::Renderer as _;
+        renderer.with_layer(clip, |renderer| {
+            renderer.with_translation(Vector::new(0.0, dy), |renderer| {
+                self.content.as_widget().draw(&tree.children[0], renderer, theme, style, child, mouse::Cursor::Unavailable, &clip);
+            });
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout.child(0), renderer, viewport, translation)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

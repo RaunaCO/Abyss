@@ -100,6 +100,46 @@ pub fn text_link<'a>(label: super::ellipsis::Line<'a>, msg: Message) -> Element<
         .into()
 }
 
+/// A cover that opens something full screen: under the pointer it lifts a
+/// little (grows 4 %, a shadow gathers under it), dims and shows the
+/// full-screen glyph; pressed, it sinks back. All on the shared hover easing.
+pub fn cover_gesture<'a>(art: Element<'a, Message>, size: f32, radius: f32, msg: Message) -> Element<'a, Message> {
+    let shade = move |_: &iced::Theme| {
+        let p = super::wash::phase();
+        container::Style {
+            background: Some(Color { a: 0.26 * p.hover + 0.1 * p.press, ..Color::BLACK }.into()),
+            border: Border { radius: radius.into(), ..Default::default() },
+            ..Default::default()
+        }
+    };
+    let lift = move |_: &iced::Theme| {
+        let h = super::wash::phase().hover;
+        container::Style {
+            border: Border { radius: radius.into(), ..Default::default() },
+            shadow: Shadow {
+                color: Color { a: 0.32 * h, ..Color::BLACK },
+                offset: Vector::new(0.0, 2.0 + 6.0 * h),
+                blur_radius: 6.0 + 18.0 * h,
+            },
+            ..Default::default()
+        }
+    };
+    let glyph_size = (size * 0.16).clamp(14.0, 30.0);
+    let glyph = super::icons::glyph(Icon::Fullscreen, glyph_size, Color::WHITE)
+        .live(|p, c| Color { a: c.a * p.hover, ..c })
+        .scale(|p| 0.8 + 0.2 * p.hover - 0.06 * p.press);
+    let layers = iced::widget::stack![
+        container(Space::new().width(size).height(size)).style(lift),
+        art,
+        container(Space::new().width(size).height(size)).style(shade),
+        container(glyph).center(size),
+    ]
+    .width(size)
+    .height(size);
+    let grows = super::wash::grown(layers, |p| 1.0 + 0.04 * p.hover - 0.03 * p.press);
+    mouse_area(super::wash::track(grows)).on_press(msg).interaction(iced::mouse::Interaction::Pointer).into()
+}
+
 /// Square (or round) cover art with a placeholder while loading; it fades
 /// in the first time it appears.
 pub fn cover<'a>(url: Option<String>, size: f32, round: bool) -> Element<'a, Message> {
