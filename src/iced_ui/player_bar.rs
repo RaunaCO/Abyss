@@ -43,10 +43,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .push(link(artists, 11.0, theme::text_secondary(), false, artist_id.map(Page::Artist)))
                 .spacing(5)
                 .align_y(Alignment::Center);
-            let title = row![link(track.display_title(), 12.0, theme::text(), true, album_id.map(Page::Album))]
-                .push(track.explicit.then(explicit_badge))
-                .spacing(6)
-                .align_y(Alignment::Center);
+            // A long title leaves room for the explicit badge (else the "…"
+            // title squeezes it to a sliver), as the track rows do.
+            let name = link(track.display_title(), 12.0, theme::text(), true, album_id.map(Page::Album));
+            let name = if track.explicit { super::widgets::leave_room(name, 20.0) } else { name };
+            let title = row![name].push(track.explicit.then(explicit_badge)).spacing(6).align_y(Alignment::Center);
             // GPUI `heart_scale`: the heart pops after a like (paint scale, drawn per frame).
             let pop = app.heart_pop.filter(|(id, _)| *id == track.id).map(|(_, at)| at);
             // GPUI: a new track slides its title in, once per track
