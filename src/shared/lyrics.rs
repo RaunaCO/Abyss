@@ -25,11 +25,33 @@ pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     bez(y1, y2, u)
 }
 
-/// Windows accessibility preference ("Show animations in Windows" off),
-/// refreshed every two seconds without a per-line system call.
+/// Settings > Appearance > Animations: 0 follows Windows, 1 always reduced,
+/// 2 always full.
+static MOTION_PREFERENCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub const MOTION_SYSTEM: u8 = 0;
+pub const MOTION_REDUCED: u8 = 1;
+pub const MOTION_FULL: u8 = 2;
+
+pub fn set_motion_preference(preference: u8) {
+    MOTION_PREFERENCE.store(preference.min(MOTION_FULL), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn motion_preference() -> u8 {
+    MOTION_PREFERENCE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether motion is reduced: the user's choice in Settings, else Windows's
+/// accessibility preference ("Show animations in Windows" off), refreshed
+/// every two seconds without a per-line system call.
 pub fn reduced_motion() -> bool {
     if let Some(forced) = std::env::var_os("ABYSS_REDUCED_MOTION") {
         return forced != "0";
+    }
+    match motion_preference() {
+        MOTION_REDUCED => return true,
+        MOTION_FULL => return false,
+        _ => {}
     }
     #[cfg(windows)]
     {

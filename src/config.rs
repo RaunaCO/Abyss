@@ -98,6 +98,9 @@ pub struct Settings {
     pub light_theme: bool,
     /// Accent colour, 0xRRGGBB (Abyss's cyan by default; never the system's).
     pub accent: u32,
+    /// Animations: 0 follows Windows, 1 always reduced, 2 always full
+    /// (`shared::lyrics::MOTION_*`).
+    pub motion: u8,
     /// Library: last category shown ("tracks", "albums", "artists") and the
     /// list (false) / grid (true) choice of each.
     pub lib_last: String,
@@ -207,6 +210,7 @@ impl Default for Settings {
             np_blur: true,
             light_theme: false,
             accent: crate::shared::DEFAULT_ACCENT,
+            motion: 0,
             lib_last: "tracks".into(),
             lib_grid: Default::default(),
             user_email: None,

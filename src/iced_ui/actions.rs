@@ -362,12 +362,52 @@ impl App {
                     let _ = self.player.take_peaks();
                     self.eq_meter = Default::default();
                 }
+                if tab == super::settings::ABOUT_TAB {
+                    // The storage row shows the artwork cache's size (measured off the UI thread).
+                    self.autostart = crate::autostart::enabled();
+                    return Task::perform(super::blocking(super::images::disk_usage), Message::CacheMeasured);
+                }
                 Task::none()
             }
             Message::SetQuality(q) => self.set_quality(q),
             Message::ToggleSetting(which) => {
                 self.menu = None;
                 self.toggle_setting(which)
+            }
+            Message::SetSleep(minutes) => {
+                self.set_sleep(minutes);
+                Task::none()
+            }
+            Message::SetMotion(preference) => {
+                crate::shared::lyrics::set_motion_preference(preference);
+                let mut s = self.settings.lock();
+                s.motion = crate::shared::lyrics::motion_preference();
+                s.save();
+                Task::none()
+            }
+            Message::ToggleAutostart => {
+                match crate::autostart::set(!self.autostart) {
+                    Ok(()) => self.autostart = !self.autostart,
+                    Err(e) => {
+                        log::warn!("start with Windows: {e}");
+                        self.notify_toast(crate::i18n::text("system.autostart_failed", &[e]));
+                    }
+                }
+                Task::none()
+            }
+            Message::CacheMeasured(bytes) => {
+                self.cache_bytes = Some(bytes);
+                Task::none()
+            }
+            Message::ClearCache => {
+                self.cache_bytes = None;
+                Task::perform(
+                    super::blocking(|| {
+                        super::images::clear_disk();
+                        super::images::disk_usage()
+                    }),
+                    Message::CacheMeasured,
+                )
             }
             Message::SetLight(light) => {
                 self.set_light_theme(light);

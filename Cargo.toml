@@ -1,6 +1,6 @@
 [package]
 name = "tide"
-version = "1.8.6"
+version = "1.9.0"
 edition = "2021"
 description = "Abyss, an unofficial native TIDAL desktop client written in Rust with Iced and wgpu"
 license = "MIT"
@@ -59,7 +59,7 @@ ui-iced = ["dep:iced", "dep:wgpu", "dep:bytemuck", "dep:rfd"]
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.15"
 # DPAPI for the session tokens (already in the dependency tree via other crates).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Graphics_Gdi", "Win32_System_Registry"] }
 
 [profile.release]
 opt-level = 3

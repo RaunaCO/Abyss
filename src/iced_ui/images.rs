@@ -194,6 +194,24 @@ fn file_for(dir: &std::path::Path, url: &str) -> PathBuf {
     dir.join(format!("{:016x}.img", h.finish()))
 }
 
+/// The artwork cache folder (Settings > About > Storage).
+fn disk_dir() -> PathBuf {
+    images().map(|im| im.dir.clone()).unwrap_or_else(|| crate::config::cache_dir().join("images"))
+}
+
+/// Bytes the artwork cache takes on disk.
+pub fn disk_usage() -> u64 {
+    std::fs::read_dir(disk_dir())
+        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
+        .unwrap_or(0)
+}
+
+/// Empty the artwork cache on disk (covers are fetched again as they are
+/// shown; what is on screen stays in memory).
+pub fn clear_disk() {
+    prune(&disk_dir(), 0);
+}
+
 /// Delete the least recently written files in `dir` until it fits in `max`
 /// bytes (down to 80 % of it, so this does not run on every start).
 fn prune(dir: &std::path::Path, max: u64) {

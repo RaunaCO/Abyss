@@ -14,7 +14,72 @@ use crate::shared::queue::{playable_start, restore_queue_order, shuffle};
 use crate::shared::{into_load, now_secs, Load, QItem};
 use crate::tidal::Track;
 
+/// The sleep timer (Settings > Audio > Playback): pause at a time, or when
+/// the playing track ends (the next one is then loaded paused, not queued).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sleep {
+    /// When, and the minutes that were chosen.
+    At(Instant, u32),
+    EndOfTrack,
+}
+
+impl Sleep {
+    /// The timer for a choice: `None` off, `Some(0)` at the end of the track,
+    /// `Some(m)` in `m` minutes from `now`.
+    pub fn from_choice(minutes: Option<u32>, now: Instant) -> Option<Self> {
+        match minutes {
+            None => None,
+            Some(0) => Some(Sleep::EndOfTrack),
+            Some(m) => Some(Sleep::At(now + Duration::from_secs(u64::from(m) * 60), m)),
+        }
+    }
+
+    /// Whole minutes left (rounded up) at `now`; `None` for the end of the track.
+    pub fn minutes_left(self, now: Instant) -> Option<u64> {
+        match self {
+            Sleep::At(at, _) => Some(at.saturating_duration_since(now).as_secs().div_ceil(60)),
+            Sleep::EndOfTrack => None,
+        }
+    }
+
+    /// A timed timer that has run out at `now`.
+    pub fn due(self, now: Instant) -> bool {
+        matches!(self, Sleep::At(at, _) if now >= at)
+    }
+}
+
 impl App {
+    /// Arm the sleep timer: `None` off, `Some(0)` at the end of the track,
+    /// `Some(m)` in `m` minutes.
+    pub(super) fn set_sleep(&mut self, minutes: Option<u32>) {
+        self.sleep = Sleep::from_choice(minutes, Instant::now());
+        // A track already queued for a gapless start would play through the stop.
+        if self.sleep == Some(Sleep::EndOfTrack) && self.queued_next.is_some() {
+            self.queued_next = None;
+            self.next_info = None;
+            self.player.send(Cmd::ClearQueue);
+        }
+    }
+
+    /// Minutes left on a timed sleep timer (rounded up), for the settings row.
+    pub fn sleep_minutes_left(&self) -> Option<u64> {
+        self.sleep.and_then(|s| s.minutes_left(Instant::now()))
+    }
+
+    /// The timed sleep timer ran out: pause (if playing) and say so.
+    fn sleep_check(&mut self) -> Task<Message> {
+        if !self.sleep.is_some_and(|s| s.due(Instant::now())) {
+            return Task::none();
+        }
+        self.sleep = None;
+        self.notify_toast(crate::i18n::t("sleep.done"));
+        if self.is_playing() {
+            self.toggle_play()
+        } else {
+            Task::none()
+        }
+    }
+
     pub(super) fn new_uid(&mut self) -> u64 {
         self.next_uid += 1;
         self.next_uid
@@ -637,17 +702,25 @@ impl App {
                 }
             }
         }
-        if let Some(now) = self.now.as_ref().filter(|now| Some(now.key) == finished) {
-            // The engine drained before the next track was ready.
-            if let Some(index) = self.next_index(now.index) {
-                tasks.push(self.play_index(index, 0.0, false));
+        if let Some(now_index) = self.now.as_ref().filter(|now| Some(now.key) == finished).map(|now| now.index) {
+            let sleep_now = self.sleep == Some(Sleep::EndOfTrack);
+            if sleep_now {
+                self.sleep = None;
+                self.notify_toast(crate::i18n::t("sleep.done"));
+            }
+            // The engine drained before the next track was ready (or the sleep
+            // timer kept it from being queued: it waits, paused).
+            if let Some(index) = self.next_index(now_index) {
+                tasks.push(self.play_index(index, 0.0, sleep_now));
             } else {
                 self.ended = true;
             }
         }
-        // Queue the next track once the current one is downloaded or near its end.
+        tasks.push(self.sleep_check());
+        // Queue the next track once the current one is downloaded or near its
+        // end (not while the sleep timer waits for this one to end).
         if let Some(now) = &self.now {
-            if !self.ended && snap.key == Some(now.key) && self.queued_next.is_none() {
+            if !self.ended && snap.key == Some(now.key) && self.queued_next.is_none() && self.sleep != Some(Sleep::EndOfTrack) {
                 let dur = if snap.duration > 0.0 { snap.duration } else { now.track.duration as f64 };
                 if snap.downloaded >= 0.999 || dur - snap.position < 25.0 {
                     tasks.push(self.queue_next());
@@ -1068,5 +1141,34 @@ impl Media {
             let _ =
                 self.controls.set_playback(if playing { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
         }
+    }
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::Sleep;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn choices_map_to_the_timer() {
+        let now = Instant::now();
+        assert_eq!(Sleep::from_choice(None, now), None);
+        assert_eq!(Sleep::from_choice(Some(0), now), Some(Sleep::EndOfTrack));
+        assert_eq!(Sleep::from_choice(Some(30), now), Some(Sleep::At(now + Duration::from_secs(1800), 30)));
+    }
+
+    #[test]
+    fn minutes_left_round_up_and_the_timer_falls_due_at_its_time() {
+        let now = Instant::now();
+        let sleep = Sleep::from_choice(Some(15), now).unwrap();
+        assert_eq!(sleep.minutes_left(now), Some(15));
+        assert_eq!(sleep.minutes_left(now + Duration::from_secs(61)), Some(14));
+        assert_eq!(sleep.minutes_left(now + Duration::from_secs(14 * 60 + 1)), Some(1));
+        assert!(!sleep.due(now + Duration::from_secs(15 * 60 - 1)));
+        assert!(sleep.due(now + Duration::from_secs(15 * 60)));
+        assert_eq!(sleep.minutes_left(now + Duration::from_secs(16 * 60)), Some(0));
+        // The end of the track is not a time.
+        assert!(!Sleep::EndOfTrack.due(now + Duration::from_secs(10_000)));
+        assert_eq!(Sleep::EndOfTrack.minutes_left(now), None);
     }
 }

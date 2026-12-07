@@ -324,6 +324,12 @@ pub struct App {
     pub info_panel: Option<info::InfoTarget>,
     pub cover_view: Option<String>,
     pub update_check: Option<Load<Option<String>>>,
+    /// Settings > Audio > Sleep timer: when playback pauses by itself.
+    pub sleep: Option<playback::Sleep>,
+    /// Settings > About > System: Abyss starts with Windows.
+    pub autostart: bool,
+    /// Size of the artwork cache on disk, once measured (Settings > About).
+    pub cache_bytes: Option<u64>,
     pub sidebar_reveal: panel_motion::Reveal,
     pub page_scroll: f32,
     pub page_view_h: f32,
@@ -588,6 +594,12 @@ pub enum Message {
     Local(local::LocalMsg),
     OpenUrl(String),
     WelcomeRepeat,
+    /// Sleep timer: None off, Some(0) at the end of the track, Some(m) in m minutes.
+    SetSleep(Option<u32>),
+    SetMotion(u8),
+    ToggleAutostart,
+    CacheMeasured(u64),
+    ClearCache,
 
     // Session.
     StartLogin,
@@ -655,6 +667,7 @@ impl App {
         let settings = Arc::new(Mutex::new(Settings::load()));
         theme::set_light(settings.lock().light_theme);
         theme::set_accent(settings.lock().accent);
+        crate::shared::lyrics::set_motion_preference(settings.lock().motion);
         crate::shared::zoom::set_zoom(
             std::env::var("TIDE_ZOOM").ok().and_then(|z| z.parse().ok()).unwrap_or_else(|| settings.lock().zoom).clamp(0.5, 2.0),
         );
@@ -810,6 +823,9 @@ impl App {
             info_panel: None,
             cover_view: None,
             update_check: None,
+            sleep: None,
+            autostart: crate::autostart::enabled(),
+            cache_bytes: None,
             sidebar_reveal: panel_motion::Reveal::closed(panel_motion::CONTROL),
             page_scroll: 0.0,
             page_view_h: 600.0,

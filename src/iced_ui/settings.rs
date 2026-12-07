@@ -528,8 +528,10 @@ fn audio(app: &App) -> Element<'_, Message> {
         // The output actually open, quietly at the end (GPUI).
         container(text(status).size(11).color(theme::text_dim())).padding([10.0, ROW_X]).into(),
     ]);
-    let queue =
-        vec![toggle_row(crate::i18n::t("autoplay"), crate::i18n::t("play_similar_songs_when_the_queue_ends"), s.autoplay, "autoplay")];
+    let queue = vec![
+        toggle_row(crate::i18n::t("autoplay"), crate::i18n::t("play_similar_songs_when_the_queue_ends"), s.autoplay, "autoplay"),
+        sleep_row(app),
+    ];
     column![
         group(Icon::Track, crate::i18n::t("audio_quality"), crate::i18n::t("streaming_format_and_quality"), quality_rows),
         group(Icon::VolumeUp, crate::i18n::t("audio_output"), crate::i18n::t("device_volume_and_exclusive_mode"), output_rows),
@@ -537,6 +539,67 @@ fn audio(app: &App) -> Element<'_, Message> {
     ]
     .spacing(GROUP_GAP)
     .into()
+}
+
+/// A row whose choices sit under its label as small buttons (they wrap).
+fn choice_row<'a>(label: &'a str, desc: String, choices: Vec<(String, bool, Message)>) -> Element<'a, Message> {
+    let buttons = choices.into_iter().map(|(name, on, msg)| small_button(name, on, msg));
+    column![row_text(label, Some(desc)), iced::widget::Row::with_children(buttons).spacing(6).wrap().vertical_spacing(6)]
+        .spacing(10)
+        .padding([13.0, ROW_X])
+        .into()
+}
+
+/// Settings > Audio > Playback: pause after a while or at the end of the track.
+fn sleep_row(app: &App) -> Element<'_, Message> {
+    use super::playback::Sleep;
+    let desc = match app.sleep {
+        None => crate::i18n::t("sleep.desc").to_string(),
+        Some(Sleep::EndOfTrack) => crate::i18n::t("sleep.at_end").to_string(),
+        Some(Sleep::At(..)) => crate::i18n::text("sleep.in_minutes", &[app.sleep_minutes_left().unwrap_or(0).to_string()]),
+    };
+    let timed = |m: u32| matches!(app.sleep, Some(Sleep::At(_, chosen)) if chosen == m);
+    let mut choices = vec![(crate::i18n::t("sleep.off").to_string(), app.sleep.is_none(), Message::SetSleep(None))];
+    for m in [15u32, 30, 45, 60, 90] {
+        choices.push((crate::i18n::text("sleep.minutes", &[m.to_string()]), timed(m), Message::SetSleep(Some(m))));
+    }
+    choices.push((crate::i18n::t("sleep.end_of_track").to_string(), app.sleep == Some(Sleep::EndOfTrack), Message::SetSleep(Some(0))));
+    choice_row(crate::i18n::t("sleep.title"), desc, choices)
+}
+
+/// "123 MB" / "1.4 GB".
+fn fmt_bytes(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{} MB", mb.round() as u64)
+    }
+}
+
+/// A keyboard shortcut drawn as key caps ("Ctrl" "→").
+fn keys<'a>(combo: &'a str) -> Element<'a, Message> {
+    let caps = combo.split(" / ").map(|alt| {
+        let parts = alt.split('+').map(|k| {
+            container(text(k).size(11).font(widgets::semibold()).color(theme::text()))
+                .padding([3, 8])
+                .style(|_| container::Style {
+                    background: Some(theme::ink(0.06).into()),
+                    border: Border { color: theme::ink(0.14), width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                })
+                .into()
+        });
+        iced::widget::Row::with_children(parts).spacing(4).align_y(Alignment::Center).into()
+    });
+    let mut out: Vec<Element<'a, Message>> = Vec::new();
+    for (i, cap) in caps.enumerate() {
+        if i > 0 {
+            out.push(text("/").size(11).color(theme::text_dim()).into());
+        }
+        out.push(cap);
+    }
+    iced::widget::Row::with_children(out).spacing(6).align_y(Alignment::Center).into()
 }
 
 fn appearance<'a>(app: &'a App) -> Element<'a, Message> {
@@ -658,12 +721,24 @@ fn appearance<'a>(app: &'a App) -> Element<'a, Message> {
         Some(crate::i18n::t("welcome.repeat_help").to_string()),
         small_button(crate::i18n::t("welcome.open"), false, Message::WelcomeRepeat),
     );
+    let motion = {
+        use crate::shared::lyrics::{motion_preference, MOTION_FULL, MOTION_REDUCED, MOTION_SYSTEM};
+        let now = motion_preference();
+        choice_row(
+            crate::i18n::t("motion.title"),
+            crate::i18n::t("motion.desc").to_string(),
+            [(MOTION_SYSTEM, "motion.system"), (MOTION_REDUCED, "motion.reduced"), (MOTION_FULL, "motion.full")]
+                .into_iter()
+                .map(|(p, key)| (crate::i18n::t(key).to_string(), now == p, Message::SetMotion(p)))
+                .collect(),
+        )
+    };
     column![
         group(
             Icon::Sun,
             crate::i18n::t("interface"),
             crate::i18n::t("theme_accent_and_control_size"),
-            vec![lang_row, theme_row, accent_row, zoom_row, welcome]
+            vec![lang_row, theme_row, accent_row, zoom_row, motion, welcome]
         ),
         group(Icon::Fullscreen, crate::i18n::t("full_screen"), crate::i18n::t("playback_background"), vec![bg_row]),
     ]
@@ -941,8 +1016,45 @@ fn about(app: &App) -> Element<'_, Message> {
     .collect();
     let independent =
         setting(crate::i18n::t("independent_project"), Some(crate::i18n::t("about.unofficial_notice").to_string()), Space::new().into());
+    let storage_desc = match app.cache_bytes {
+        Some(bytes) => crate::i18n::text("system.cache_desc", &[fmt_bytes(bytes)]),
+        None => crate::i18n::t("system.cache_measuring").to_string(),
+    };
+    let system = vec![
+        setting(
+            crate::i18n::t("system.autostart"),
+            Some(crate::i18n::t("system.autostart_desc").to_string()),
+            switch(app.autostart, Message::ToggleAutostart),
+        ),
+        setting(
+            crate::i18n::t("system.cache"),
+            Some(storage_desc),
+            small_button(crate::i18n::t("system.cache_clear"), false, Message::ClearCache),
+        ),
+    ];
+    let shortcuts: Vec<Element<'_, Message>> = [
+        ("shortcut.play_pause", crate::i18n::t("shortcut.key_space")),
+        ("shortcut.next_previous", "Ctrl+→ / Ctrl+←"),
+        ("shortcut.seek", "→ / ←"),
+        ("shortcut.volume", "Ctrl+↑ / Ctrl+↓"),
+        ("shortcut.mute", "M"),
+        ("shortcut.shuffle", "Ctrl+S"),
+        ("shortcut.search", "Ctrl+F"),
+        ("shortcut.back_forward", "Alt+← / Alt+→"),
+        ("shortcut.home", "Ctrl+H"),
+        ("shortcut.settings", "Ctrl+P"),
+        ("shortcut.zoom", "Ctrl+= / Ctrl+- / Ctrl+0"),
+        ("shortcut.close", "Esc"),
+    ]
+    .into_iter()
+    .map(|(label, combo)| {
+        row![row_text(crate::i18n::t(label), None), keys(combo)].spacing(12).align_y(Alignment::Center).padding([9.0, ROW_X]).into()
+    })
+    .collect();
     column![
         group(Icon::Track, crate::i18n::t("installed_version"), "", vec![header.into()]),
+        group(Icon::Settings, crate::i18n::t("system.title"), "", system),
+        group(Icon::List, crate::i18n::t("shortcut.title"), crate::i18n::t("shortcut.subtitle"), shortcuts),
         group(Icon::Link, crate::i18n::t("about.help_and_data"), "", help),
         group(Icon::List, crate::i18n::t("licenses_and_credits"), crate::i18n::t("about.components"), credits),
         group(Icon::Link, crate::i18n::t("about_the_project"), "", vec![independent]),

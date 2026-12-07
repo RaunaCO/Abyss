@@ -7,6 +7,7 @@
 mod art;
 #[allow(dead_code)]
 mod audio;
+mod autostart;
 #[allow(dead_code)]
 mod config;
 mod discord;
