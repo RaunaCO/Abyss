@@ -267,6 +267,8 @@ pub struct App {
     // Interface state.
     pub viewport: Size,
     pub dpi: f32,
+    /// `dpi` came from the window (not the default before it opened).
+    pub dpi_known: bool,
     pub fullscreen: bool,
     pub now_playing_open: bool,
     pub np_tab: NpTab,
@@ -778,6 +780,7 @@ impl App {
             drag_value: 0.0,
             viewport: Size::new(1440.0, 900.0),
             dpi: 1.0,
+            dpi_known: false,
             fullscreen: false,
             now_playing_open: false,
             np_tab: NpTab::Lyrics,
@@ -1123,7 +1126,15 @@ impl App {
                 }
             }
             Message::WindowRescaled(dpi) => {
+                // On another monitor the window keeps its size in pixels (see
+                // `winhit`), so its size in design px changes with the DPI, and
+                // no `Resized` follows to say so.
+                if self.dpi_known && dpi > 0.0 && (dpi - self.dpi).abs() > 1e-3 {
+                    let k = self.dpi / dpi;
+                    self.viewport = Size::new(self.viewport.width * k, self.viewport.height * k);
+                }
                 self.dpi = dpi;
+                self.dpi_known = true;
                 self.refit();
                 Task::none()
             }

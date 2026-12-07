@@ -359,7 +359,8 @@ pub fn install(_hwnd: isize) {}
 
 #[cfg(windows)]
 mod native {
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
     use super::{Frame, Hit, Mode, MAX_SURFACE};
 
@@ -400,7 +401,11 @@ mod native {
     const WM_NCHITTEST: u32 = 0x0084;
     const WM_GETMINMAXINFO: u32 = 0x0024;
     const WM_WINDOWPOSCHANGING: u32 = 0x0046;
+    const WM_DPICHANGED: u32 = 0x02E0;
+    const WM_ENTERSIZEMOVE: u32 = 0x0231;
+    const WM_EXITSIZEMOVE: u32 = 0x0232;
     const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
     const SM_CXSIZEFRAME: i32 = 32;
     const SM_CXPADDEDBORDER: i32 = 92;
 
@@ -418,10 +423,28 @@ mod native {
         fn IsZoomed(hwnd: isize) -> i32;
         fn GetDpiForWindow(hwnd: isize) -> u32;
         fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+        fn GetCursorPos(p: *mut Point) -> i32;
     }
 
     /// winit's window procedure, which ours forwards to.
     static PREV: AtomicIsize = AtomicIsize::new(0);
+
+    /// The user is moving or resizing the window (the system's modal loop).
+    static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
+
+    thread_local! {
+        /// Set while winit answers a `WM_DPICHANGED`: the window's size before
+        /// the change and, during a drag, where the pointer holds it.
+        static KEEP: Cell<Option<Keep>> = const { Cell::new(None) };
+    }
+
+    #[derive(Clone, Copy)]
+    struct Keep {
+        width: i32,
+        height: i32,
+        /// Pointer offset from the window's top-left corner (dragging only).
+        grab: Option<(i32, i32)>,
+    }
 
     /// Wrap the main window's procedure (once; later calls do nothing). Call
     /// it on the window's own thread.
@@ -463,9 +486,58 @@ mod native {
                 }
                 return r;
             }
+            WM_ENTERSIZEMOVE => IN_SIZE_MOVE.store(true, Ordering::Relaxed),
+            WM_EXITSIZEMOVE => IN_SIZE_MOVE.store(false, Ordering::Relaxed),
+            WM_DPICHANGED => {
+                // winit keeps the window's *logical* size across monitors, so
+                // dragging it from a 100 % screen onto a 125 % one makes it 25 %
+                // bigger under the pointer (and a window as tall as a portrait
+                // screen ends up taller than a landscape one). Keep its size in
+                // pixels instead: only the interface's scale follows the DPI.
+                // SAFETY: `hwnd` is our live window; the out-parameters outlive the calls.
+                let keep = unsafe {
+                    let mut wr = Rect::default();
+                    let zoomed = IsZoomed(hwnd) != 0;
+                    let fullscreen = super::published().fullscreen;
+                    if zoomed || fullscreen || GetWindowRect(hwnd, &mut wr) == 0 {
+                        None
+                    } else {
+                        let mut cursor = Point::default();
+                        let grab = (IN_SIZE_MOVE.load(Ordering::Relaxed) && GetCursorPos(&mut cursor) != 0)
+                            .then(|| (cursor.x - wr.left, cursor.y - wr.top));
+                        Some(Keep { width: wr.right - wr.left, height: wr.bottom - wr.top, grab })
+                    }
+                };
+                KEEP.with(|k| k.set(keep));
+                // SAFETY: forwarding the system's own arguments to winit's procedure.
+                let r = unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) };
+                KEEP.with(|k| k.set(None));
+                if let Some(keep) = keep {
+                    log::info!(
+                        "chrome: now at {} DPI; the window keeps its {}x{} px{}",
+                        wparam & 0xffff,
+                        keep.width,
+                        keep.height,
+                        if keep.grab.is_some() { " under the pointer" } else { "" }
+                    );
+                }
+                return r;
+            }
             WM_WINDOWPOSCHANGING if lparam != 0 => {
                 // SAFETY: for WM_WINDOWPOSCHANGING `lparam` points to a WINDOWPOS.
                 let pos = unsafe { &mut *(lparam as *mut WindowPos) };
+                if let Some(keep) = KEEP.with(Cell::get).filter(|_| pos.flags & SWP_NOSIZE == 0) {
+                    pos.cx = keep.width;
+                    pos.cy = keep.height;
+                    if let Some((gx, gy)) = keep.grab.filter(|_| pos.flags & SWP_NOMOVE == 0) {
+                        let mut cursor = Point::default();
+                        // SAFETY: the out-parameter outlives the call.
+                        if unsafe { GetCursorPos(&mut cursor) } != 0 {
+                            pos.x = cursor.x - gx;
+                            pos.y = cursor.y - gy;
+                        }
+                    }
+                }
                 if pos.flags & SWP_NOSIZE == 0 {
                     // Never larger than the surface the GPU accepts (several
                     // monitors, or a SetWindowPos from outside).

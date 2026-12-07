@@ -1,7 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
 <title id="title">Abyss</title>
-<rect width="512" height="512" rx="112" fill="#0A0F1A"/>
-<path fill="#33FFEE" fill-rule="evenodd" d="M80 272a176 176 0 1 0 352 0a176 176 0 1 0 -352 0ZM120 250a136 136 0 1 0 272 0a136 136 0 1 0 -272 0Z"/>
-<path fill="#1FB4C4" fill-rule="evenodd" d="M144 246a112 112 0 1 0 224 0a112 112 0 1 0 -224 0ZM172 230a84 84 0 1 0 168 0a84 84 0 1 0 -168 0Z"/>
-<path fill="#146E86" fill-rule="evenodd" d="M194 224a62 62 0 1 0 124 0a62 62 0 1 0 -124 0ZM212 213a44 44 0 1 0 88 0a44 44 0 1 0 -88 0Z"/>
+<rect width="512" height="512" rx="112" fill="#0E0E10"/>
+<g fill="#FFFFFF">
+<rect x="86" y="128" width="44" height="120" rx="22"/>
+<rect x="160" y="128" width="44" height="196" rx="22"/>
+<rect x="234" y="128" width="44" height="272" rx="22"/>
+<rect x="308" y="128" width="44" height="196" rx="22"/>
+<rect x="382" y="128" width="44" height="120" rx="22"/>
+</g>
 </svg>

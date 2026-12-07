@@ -12,10 +12,11 @@ questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 A polish release: a new identity, settings people expect from a mature player,
 and a project page that shows the app.
 
-- **New logo and icon.** A well seen from above: three nested rings in flat
-  tones of the cyan accent, darker with depth, on a near-black tile. Clean at
-  every size (the 16 to 32 px icons keep the two outer rings). It is the
-  window, taskbar, installer and About icon. `scripts/generate-brand.py`
+- **New logo and icon, in one colour.** Sound going down: five white rounded
+  bars hanging from one line, the longest in the middle, on a near-black tile.
+  No colours, gradients or glow, so it is clean at every size (the 16 and
+  24 px icons keep three wider bars). It is the window, taskbar, installer
+  and About icon. `scripts/generate-brand.py`
   (Python, numpy and Pillow; Node is no longer needed) draws the SVG, PNG,
   ICO and the GitHub social preview (`docs/brand/social-preview.png`).
 - **Sleep timer** (Settings > Audio > Playback): pause after 15, 30, 45, 60
@@ -31,6 +32,11 @@ and a project page that shows the app.
 - **Keyboard shortcuts** are listed in Settings > About, drawn as key caps.
 - The explicit badge in the player bar no longer shrinks to a sliver beside
   a long title.
+- Dragging the window onto a monitor with a different scale (say from 100 %
+  to 125 %) no longer makes it bigger under the pointer: it keeps its size in
+  pixels and only the interface follows the new scale. winit kept the
+  logical size instead, so a window as tall as a portrait screen came out
+  taller than a landscape one.
 - New README: the full-screen player, a gallery of the main pages, the
   features of today, collapsible install help and the complete shortcut
   list. Screenshots use original demo artwork (`scripts/demo-covers.py`);

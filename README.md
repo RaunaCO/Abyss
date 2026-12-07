@@ -6,15 +6,15 @@
 Bit-perfect output, synced lyrics and a calm, glassy interface. One small app written in Rust. No Electron, no web view.</p>
 
 <p align="center">
-  <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-for%20Windows-33FFEE?style=for-the-badge&logo=windows&logoColor=0A0F1A&labelColor=0A0F1A&color=33FFEE"></a>
+  <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-for%20Windows-FFFFFF?style=for-the-badge&logo=windows&logoColor=0E0E10&labelColor=0E0E10&color=FFFFFF"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RaunaCO/Abyss?labelColor=0A0F1A&color=1FB4C4&label=release"></a>
-  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1FB4C4?labelColor=0A0F1A">
-  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-1FB4C4?labelColor=0A0F1A">
-  <img alt="Six languages" src="https://img.shields.io/badge/languages-6-1FB4C4?labelColor=0A0F1A">
-  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-1FB4C4?labelColor=0A0F1A"></a>
+  <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RaunaCO/Abyss?labelColor=0E0E10&color=3A3A42&label=release"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-3A3A42?labelColor=0E0E10">
+  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-3A3A42?labelColor=0E0E10">
+  <img alt="Six languages" src="https://img.shields.io/badge/languages-6-3A3A42?labelColor=0E0E10">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-3A3A42?labelColor=0E0E10"></a>
 </p>
 
 <p align="center"><img src="docs/screenshots/now-playing.jpg" width="92%" alt="Abyss full-screen player with synced lyrics over the cover's colours"></p>
