@@ -7,6 +7,37 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
+## [1.9.0]
+
+A polish release: a new identity, settings people expect from a mature player,
+and a project page that shows the app.
+
+- **New logo and icon.** A well seen from above: three nested rings in flat
+  tones of the cyan accent, darker with depth, on a near-black tile. Clean at
+  every size (the 16 to 32 px icons keep the two outer rings). It is the
+  window, taskbar, installer and About icon. `scripts/generate-brand.py`
+  (Python, numpy and Pillow; Node is no longer needed) draws the SVG, PNG,
+  ICO and the GitHub social preview (`docs/brand/social-preview.png`).
+- **Sleep timer** (Settings > Audio > Playback): pause after 15, 30, 45, 60
+  or 90 minutes, or at the end of the playing track. At the end of the track
+  the next one is not queued for a gapless start; it waits, loaded and paused.
+- **Start with Windows** (Settings > About > System): a value in the user's
+  `Run` key, written only when the switch is turned on and removed when it
+  is turned off. No administrator rights.
+- **Animations** (Settings > Appearance): follow Windows (as before), always
+  reduced, or always full, whatever Windows says.
+- **Artwork cache** (Settings > About > System): how much space the saved
+  covers take, and a button to clear them.
+- **Keyboard shortcuts** are listed in Settings > About, drawn as key caps.
+- The explicit badge in the player bar no longer shrinks to a sliver beside
+  a long title.
+- New README: the full-screen player, a gallery of the main pages, the
+  features of today, collapsible install help and the complete shortcut
+  list. Screenshots use original demo artwork (`scripts/demo-covers.py`);
+  `page_shots` takes it through `ABYSS_COVERS`, adds a full-screen lyrics
+  shot (`np-lyrics`) and plays another track with `ABYSS_SHOT_TRACK`.
+- Translations for all of the above in the six languages.
+
 ## [1.8.6]
 
 - The web (lossless) sign-in stays for good. It is also kept in a file of its

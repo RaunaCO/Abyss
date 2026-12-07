@@ -1,52 +1,51 @@
-﻿<p align="center"><img src="assets/logo.png" width="120" alt="Abyss logo"></p>
+﻿<p align="center"><img src="assets/logo.png" width="112" alt="Abyss logo"></p>
 
 <h1 align="center">Abyss</h1>
 
-<p align="center"><b>A fast, native desktop player for your TIDAL account and your own music files.</b><br>
-Hi-Res audio, bit-perfect output and a calm interface. One small Windows app. No Electron. No web view.</p>
+<p align="center"><b>A fast, native music player for Windows: your TIDAL account and your own files, in Hi-Res.</b><br>
+Bit-perfect output, synced lyrics and a calm, glassy interface. One small app written in Rust. No Electron, no web view.</p>
 
 <p align="center">
-  <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Download" src="https://img.shields.io/badge/Download-Setup%20for%20Windows-111111?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-for%20Windows-33FFEE?style=for-the-badge&logo=windows&logoColor=0A0F1A&labelColor=0A0F1A&color=33FFEE"></a>
 </p>
 
 <p align="center">
-  <img alt="Release" src="https://img.shields.io/github/v/release/RaunaCO/Abyss?color=444444">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-444444">
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-444444">
-  <img alt="Rust" src="https://img.shields.io/badge/built%20with-Rust-444444">
-  <img alt="Languages" src="https://img.shields.io/badge/languages-6-444444">
+  <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RaunaCO/Abyss?labelColor=0A0F1A&color=1FB4C4&label=release"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1FB4C4?labelColor=0A0F1A">
+  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-1FB4C4?labelColor=0A0F1A">
+  <img alt="Six languages" src="https://img.shields.io/badge/languages-6-1FB4C4?labelColor=0A0F1A">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-1FB4C4?labelColor=0A0F1A"></a>
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/settings.png" width="49%" alt="Abyss settings">
-  <img src="docs/screenshots/welcome.png" width="49%" alt="Abyss welcome guide">
-</p>
+<p align="center"><img src="docs/screenshots/now-playing.jpg" width="92%" alt="Abyss full-screen player with synced lyrics over the cover's colours"></p>
 
 ## Why Abyss
 
 | | |
 |---|---|
-| **Sound first** | Hi-Res FLAC up to 24-bit / 192 kHz, sinc resampling, gapless queue, ReplayGain and WASAPI exclusive (bit-perfect) output. |
-| **Light and quick** | One native binary. Idle uses under 0.5% of one CPU core. |
-| **Your music, together** | TIDAL favourites and your local files live in one Library: tracks, albums and artists, with tag and artwork editing. |
-| **Lyrics that follow you** | Synced lyrics from several open providers, with romanization for Japanese, Chinese and Korean. |
-| **Yours to read** | Free and open source (MIT). No telemetry. Tokens are encrypted on your PC. |
-| **Speaks your language** | English, Spanish, Portuguese, French, German and Japanese. |
+| **Sound first** | Hi-Res FLAC up to 24-bit / 192 kHz, gapless playback, ReplayGain, sinc resampling and WASAPI exclusive (bit-perfect) output. A parametric and graphic equaliser that leaves the audio untouched when it is flat. |
+| **Light and quick** | One native binary on the GPU. Idle uses under 0.5 % of one CPU core; the animated full-screen view about 6 %. |
+| **Your music, together** | TIDAL favourites and the music files on your PC in one Library, with tag and artwork editing for your own files. |
+| **Lyrics that follow** | Synced lyrics that glide with the song, click a line to jump there, with romanization for Japanese, Chinese and Korean. |
+| **Made to be lived in** | Half-star ratings, a listening history (Replay), sleep timer, start with Windows, Last.fm scrobbling, Discord presence, Windows media keys. |
+| **Yours to read** | Free and open source (MIT). No telemetry. Sign-in tokens are encrypted on your PC. |
 
-## Performance goals and measurements
+<table>
+  <tr>
+    <td><img src="docs/screenshots/home.jpg" alt="Home"></td>
+    <td><img src="docs/screenshots/album.jpg" alt="Album"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/artist.jpg" alt="Artist"></td>
+    <td><img src="docs/screenshots/album-light.jpg" alt="Album in the light theme"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/queue.jpg" alt="Full-screen player with the queue"></td>
+    <td><img src="docs/screenshots/settings.jpg" alt="Settings: appearance"></td>
+  </tr>
+</table>
 
-Measured on the Iced release build with an isolated profile of 1,503 local tracks (method
-and raw numbers in [docs/MIGRATION-ICED.md](docs/MIGRATION-ICED.md); figures of the earlier
-GPUI interface, retired in 1.7, are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md)). Goals are what the project aims to keep.
-
-| Measure | Goal | Measured |
-|---|---|---|
-| Idle CPU (Library) | under 1% of one core | 0.1% to 0.5% |
-| Fullscreen with animated background | under 10% of one core | 5.7% |
-| Memory (fullscreen, local FLAC) | under 800 MB | 188 MB working set |
-| Memory growth | bounded | byte-limited image caches, bounded audio buffer |
-
-Streaming, very large libraries and long sessions still need separate measurements.
+<sub>Screenshots use demo artwork and made-up names, drawn by `scripts/demo-covers.py`.</sub>
 
 ## Install
 
@@ -54,14 +53,15 @@ Streaming, very large libraries and long sessions still need separate measuremen
 [TIDAL](https://tidal.com) account (TIDAL is a paid music streaming service) and from
 music files on your PC. You can also use it with files only, with no account at all.
 
-1. Download **Abyss-1.5.0-win-x64-setup.exe** from the
+1. Download **Abyss-&lt;version&gt;-win-x64-setup.exe** from the
    [latest release](https://github.com/RaunaCO/Abyss/releases/latest). Only download it
    from that page. A portable `.zip` is also available.
 2. Check the download (see below). It takes a minute.
 3. Run the installer. It installs for your user only, needs no administrator rights,
    and keeps your settings if you uninstall.
 
-### If Windows says "Windows protected your PC"
+<details>
+<summary><b>Windows says "Windows protected your PC"</b></summary>
 
 This blue screen (Microsoft Defender SmartScreen) appears because Abyss is a small free
 project and its files are **not code-signed**. Windows warns about any program it does
@@ -70,8 +70,10 @@ not recognise. It does not mean that a virus was found.
 If you downloaded the file from the release page above and the checksum matches, click
 **More info**, then **Run anyway**. If you are not sure where the file came from, or the
 checksum does not match, do not run it.
+</details>
 
-### Verify the download
+<details>
+<summary><b>Verify the download</b></summary>
 
 Every release lists a SHA-256 checksum for each file in its notes (and in the attached
 `SHA256SUMS.txt`). It is a fingerprint: if even one byte of the file changes, the
@@ -81,15 +83,16 @@ fingerprint changes.
    `Downloads`: open that folder in File Explorer, click the address bar, type
    `powershell` and press Enter. (Or type `cd "$HOME\Downloads"` in any PowerShell
    window.)
-2. Run:
+2. Run (with the name of the file you downloaded):
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\Abyss-1.5.0-win-x64-setup.exe
+   Get-FileHash -Algorithm SHA256 .\Abyss-<version>-win-x64-setup.exe
    ```
 
 3. Compare the `Hash` it prints with the one in the release notes. They must be
    identical (capital or small letters do not matter). If they differ, delete the file and
    download it again.
+</details>
 
 ## Is it safe for my TIDAL account?
 
@@ -111,40 +114,66 @@ identifiers and the non-public endpoints). It is not legal advice.
 
 ## Features
 
-- **Playback**: Hi-Res FLAC (up to 24-bit) via DASH (CD-quality tracks come
-  as AAC or FLAC depending on the login client, see [docs/AUDIO.md](docs/AUDIO.md)),
-  gapless queue, fast seeking (DASH segments restart), shuffle/repeat, ReplayGain normalization.
-- **Audio engine**: symphonia decoding, rubato sinc resampling, shared (cpal)
-  or WASAPI exclusive output, lock-free ring buffer.
-- **Library**: Home, Explore, genres, mixes, playlists (create/edit/reorder),
-  albums, tracks, artists; sorting everywhere; inline album unfolding in the
-  collection (MusicBee / foobar2000 style).
-- **Home**: the same "For you" / Staff Picks / Uploads feed as the official app, with local recents.
-- **Now Playing**: full-window view with TIDAL's rotating blurred-cover background,
-  synced lyrics that follow smoothly (click to seek, sync offset, glow on the
-  current line; TIDAL first, optionally LRCLIB / NetEase / lyrics.ovh), romaji /
-  pinyin / Korean romanization, and tabs for credits, similar tracks and queue.
-  Progress, transport, volume and utility controls sit beneath the artwork;
-  the desktop player bar is hidden in fullscreen.
-- **Settings & menu**: settings page and hamburger menu (File, Navigation,
-  Playback, View, Help) laid out like the official app, with keyboard shortcuts.
-- **Interface**: collapsible icon rail, a single top bar with search and window
-  controls, a player bar with transport and volume, shared motion on every panel
-  (reduced when Windows asks for it), smooth wheel scrolling, UI zoom, mouse
-  back/forward buttons.
-- **Ratings**: 0 to 5 stars in half-star steps for any track (lists, album panel, player bar), sortable. Stored locally in `%APPDATA%\abyss\ratings.json` since TIDAL has no rating API.
-- **Equalizer**: a parametric filter chain like Equalizer APO (Peaking, shelves, High / Low Pass, pre-amp), applied in the output so it works in WASAPI exclusive too. With no filters, or filters that do nothing, the audio is not processed at all. See [docs/AUDIO.md](docs/AUDIO.md).
-- **Last.fm**: optional scrobbling of what you play (TIDAL and local files) and a one-click sync of your saved Replay history. Off until you connect your account in Settings → Integrations. See [docs/PRIVACY.md](docs/PRIVACY.md).
-- **Discord**: optional Rich Presence with cover, title, artist, progress and a TIDAL link. Off until you turn it on in Settings > Privacy; it then works with the Abyss application ID. See [docs/DISCORD.md](docs/DISCORD.md).
-- **Languages**: English, Spanish, Portuguese, French, German and Japanese. Follows the system by default; change it in Settings > Appearance.
-- **System**: Windows media controls (SMTC), Inter font bundled.
+- **Playback**: Hi-Res FLAC (up to 24-bit) via DASH (CD-quality tracks come as AAC or
+  FLAC depending on the sign-in, see [docs/AUDIO.md](docs/AUDIO.md)), gapless queue,
+  fast seeking, shuffle and repeat, ReplayGain normalization, a sleep timer (after
+  15 to 90 minutes, or at the end of the track).
+- **Audio engine**: symphonia decoding, rubato sinc resampling, shared (cpal) or WASAPI
+  exclusive output, lock-free ring buffer.
+- **Equalizer**: a parametric filter chain like Equalizer APO (peaking, shelves, high and
+  low pass, pre-amp) or graphic bars, applied in the output so it works in exclusive mode
+  too. With no filters, or filters that do nothing, the audio is not processed at all.
+- **Library**: Home, Explore, genres, mixes, playlists (create, edit, reorder), albums,
+  tracks and artists, sorting everywhere, albums that unfold inline in the collection.
+- **Now Playing**: a full-window view over the cover's own colours, synced lyrics that
+  glide (click to seek, sync offset; TIDAL first, optionally LRCLIB / NetEase /
+  lyrics.ovh), romaji / pinyin / Korean romanization, and tabs for credits, similar
+  tracks and the queue.
+- **Ratings and Replay**: 0 to 5 stars in half steps for tracks and albums, and a
+  listening history with your top tracks, albums and artists. Both stay on your PC.
+- **Local files**: FLAC, MP3, WAV, AIFF, Ogg Vorbis and M4A (AAC or ALAC), with tag and
+  artwork editing ([docs/LOCAL-FILES.md](docs/LOCAL-FILES.md)).
+- **Settings**: dark and light themes, any accent colour, interface zoom, animations
+  (follow Windows, reduced or full), start with Windows, artwork cache size and clearing,
+  data export, and the list of keyboard shortcuts.
+- **Integrations**: optional Last.fm scrobbling and history sync, optional Discord Rich
+  Presence, Windows media controls. Both integrations are off until you turn them on
+  ([docs/PRIVACY.md](docs/PRIVACY.md)).
+- **Languages**: English, Spanish, Portuguese, French, German and Japanese. Follows the
+  system by default.
 
-Current development version: **1.7.0** (see [CHANGELOG.md](CHANGELOG.md)). Abyss is free and open
-source (MIT); it is not sold and must not be bundled with a paid offering.
+## Keyboard shortcuts
 
-## Getting started
+| Action | Shortcut |
+| --- | --- |
+| Play / pause | `Space` |
+| Next / previous track | `Ctrl + →` / `Ctrl + ←` |
+| Forward / back 10 seconds | `→` / `←` |
+| Volume up / down | `Ctrl + ↑` / `Ctrl + ↓` (or the wheel over the volume) |
+| Mute | `M` |
+| Shuffle | `Ctrl + S` |
+| Search | `Ctrl + F` |
+| Back / forward | `Alt + ←` / `Alt + →`, mouse side buttons |
+| Home / Settings | `Ctrl + H` / `Ctrl + P` |
+| Zoom in / out / reset | `Ctrl + =` / `Ctrl + -` / `Ctrl + 0`, `Ctrl + wheel` |
+| Close a menu, panel or full screen | `Esc` |
 
-Requirements: Windows 10/11 and Rust (stable, MSVC toolchain).
+## Performance
+
+Measured on the release build with an isolated profile of 1,503 local tracks (method and
+raw numbers in [docs/MIGRATION-ICED.md](docs/MIGRATION-ICED.md)).
+
+| Measure | Goal | Measured |
+|---|---|---|
+| Idle CPU (Library) | under 1 % of one core | 0.1 % to 0.5 % |
+| Full screen with animated background | under 10 % of one core | 5.7 % |
+| Memory (full screen, local FLAC) | under 800 MB | 188 MB working set |
+| Memory growth | bounded | byte-limited image caches, bounded audio buffer |
+
+## Build from source
+
+Requirements: Windows 10/11, Rust (stable, MSVC toolchain) and the Visual Studio Build
+Tools with the C++ workload.
 
 ```bash
 git clone https://github.com/RaunaCO/Abyss.git
@@ -152,56 +181,29 @@ cd Abyss
 cargo run --release
 ```
 
-The Windows binary is `Abyss.exe`. Existing `%APPDATA%\tide` data is copied to `%APPDATA%\abyss` on first launch, preserving the original. See [configuration](docs/CONFIGURATION.md).
+The interface is [Iced](https://iced.rs) on wgpu (DirectX 12; set `WGPU_BACKEND` to
+choose another). Build without the ~46 MiB Japanese dictionary (kanji then stay
+unromanized): `cargo build --release --no-default-features --features ui-iced`.
+`scripts/package.ps1 -Installer` builds the installer (Inno Setup 6).
 
-Manage local music and edit file tags in Settings > Local files. Abyss plays FLAC,
-MP3, WAV, AIFF, Ogg Vorbis and M4A (AAC or ALAC). MP3, FLAC and M4A changes are
-written safely to the file with a one-time original backup; WAV, AIFF and Ogg
-changes stay in the index. See [local files](docs/LOCAL-FILES.md).
-
-On first launch choose *Log in*: Abyss uses TIDAL's device-code flow, and you
-authorise it in your browser. Tokens are stored in
-`%APPDATA%\abyss\settings.json`, encrypted with Windows DPAPI for your user
-account ([docs/SECURITY.md](docs/SECURITY.md)). Abyss sends no telemetry. Every
-host it contacts is listed in [docs/PRIVACY.md](docs/PRIVACY.md).
-
-Build without the ~46 MiB Japanese dictionary (82 → 36 MiB binary) (kanji stay unromanized):
-`cargo build --release --no-default-features --features ui-iced`.
-
-The interface is Iced on wgpu (DirectX 12; set `WGPU_BACKEND` to choose another). Abyss
-started on GPUI; from 1.7 Iced is the only interface (the port, its differences and its
-measurements are in [docs/MIGRATION-ICED.md](docs/MIGRATION-ICED.md); the GPUI code remains in
-the git history up to v1.6).
-
-## Keyboard & mouse
-
-| Action | Shortcut |
-| --- | --- |
-| Back / forward | Mouse back/forward buttons, `Alt+Left` / `Alt+Right` |
-| Zoom in / out / reset | `Ctrl +` / `Ctrl -` / `Ctrl 0`, `Ctrl + wheel` |
-| Volume | Mouse wheel over the volume slider (1 % steps) |
-| Open Now Playing | Click the player bar |
+On first launch choose *Log in*: Abyss uses TIDAL's device-code flow and you authorise
+it in your browser. Tokens are stored in `%APPDATA%\abyss\settings.json`, encrypted with
+Windows DPAPI for your user account ([docs/SECURITY.md](docs/SECURITY.md)). Every host
+Abyss contacts is listed in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Audio pipeline](docs/AUDIO.md)
-- [Configuration & diagnostics](docs/CONFIGURATION.md)
-- [Development guide](docs/DEVELOPMENT.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Audio pipeline](docs/AUDIO.md) · [Lyrics](docs/LYRICS.md)
+- [Configuration and diagnostics](docs/CONFIGURATION.md) · [Development guide](docs/DEVELOPMENT.md)
 - [Security](docs/SECURITY.md) · [Privacy](docs/PRIVACY.md) · [Performance](docs/PERFORMANCE.md)
-- [Dependencies & licences](docs/DEPENDENCIES.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Discord integration](docs/DISCORD.md)
-- [Legal notes and risks](docs/LEGAL.md)
+- [Dependencies and licences](docs/DEPENDENCIES.md) · [Legal notes and risks](docs/LEGAL.md)
+- [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md)
 
-## Project name
+## Licence
 
-Formerly `tidal-gpui`. Settings from `%APPDATA%\tidal-gpui` are migrated
-automatically to `%APPDATA%\abyss` on first run.
-
-## License
-
-MIT, see [LICENSE](LICENSE). The bundled Inter font is under the SIL OFL
-(`assets/fonts/Inter-LICENSE.txt`). The embedded IPADIC dictionary is under
-its own licence (`assets/licenses/IPADIC-COPYING.txt`). Third-party crate
-licences are summarised in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+MIT, see [LICENSE](LICENSE). Abyss is free; it is not sold and must not be bundled with
+a paid offering. The bundled Inter font is under the SIL OFL
+(`assets/fonts/Inter-LICENSE.txt`), the embedded IPADIC dictionary under its own licence
+(`assets/licenses/IPADIC-COPYING.txt`). Third-party crate licences are summarised in
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md). Formerly `tidal-gpui`; settings from older
+names are migrated on first run.

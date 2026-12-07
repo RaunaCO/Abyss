@@ -19,7 +19,10 @@ pub(super) fn covers() -> Vec<String> {
         .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "img")).collect())
         .unwrap_or_default();
     files.sort();
-    files.into_iter().step_by(37).take(16).map(|p| format!("local:{}", p.display())).collect()
+    // Sixteen spread over the folder (a big cache, or the 16 demo covers of
+    // `scripts/demo-covers.py`).
+    let step = (files.len() / 16).max(1);
+    files.into_iter().step_by(step).take(16).map(|p| format!("local:{}", p.display())).collect()
 }
 
 /// One frame: the view diffed into the tree kept between frames (so fades
@@ -275,7 +278,10 @@ fn page_shots() {
     app.apply_sorts();
     // Something playing, so the bar, the rows and the queue show it.
     drop(app.update(Message::Navigate(Page::Album(albums[0].id))));
-    drop(app.update(Message::PlayFrom(rows::Source::Page, 1)));
+    // Track 1 has the long title that tests truncation; `ABYSS_SHOT_TRACK=3`
+    // plays "Lighthouse" instead (the README's shots).
+    let start = std::env::var("ABYSS_SHOT_TRACK").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    drop(app.update(Message::PlayFrom(rows::Source::Page, start)));
     app.toast = None;
 
     let mut size = Size::new(1440.0, 900.0);
@@ -416,8 +422,43 @@ fn page_shots() {
         drop(app.update(Message::CloseSidePanel));
         std::thread::sleep(panel_motion::PANEL);
     }
-    // The full-screen player over its flowing background: queue (glass pane),
-    // lyrics, and lyrics missing.
+    // The full-screen player over its flowing background: synced lyrics
+    // (lines written for this shot), the queue (glass pane) and lyrics missing.
+    let verses = [
+        "Lanterns drifting on the water",
+        "Every light a little slower",
+        "We were counting all the echoes",
+        "Down where the quiet goes",
+        "Hold the note until it settles",
+        "Salt and static in the shallows",
+        "If the tide forgets our names",
+        "We will sing them back again",
+        "Lanterns drifting on the water",
+        "Every light a little slower",
+    ];
+    app.lyrics.insert(
+        playing,
+        Load::Ready(crate::tidal::Lyrics {
+            text: String::new(),
+            synced: verses.iter().enumerate().map(|(i, l)| (f64::from(i as u32) * 5.0 + 1.0, (*l).to_string())).collect(),
+            provider: "TIDAL".into(),
+            roman: Vec::new(),
+        }),
+    );
+    app.lyrics_docs.clear();
+    shoot(&mut app, "np-lyrics", &|app| {
+        app.menu = None;
+        app.dialog = None;
+        app.info_panel = None;
+        app.now_playing_open = true;
+        app.np_tab = NpTab::Lyrics;
+        // The clock runs on from here while the frames settle (about 2 s).
+        app.snap.position = 17.0;
+        app.snap_at = Instant::now();
+        app.reset_lyric_follow();
+    });
+    app.lyrics.insert(playing, Load::Failed("no lyrics".into()));
+    app.lyrics_docs.clear();
     for (name, tab) in [("np-queue", NpTab::Queue), ("np-lyrics-none", NpTab::Lyrics)] {
         shoot(&mut app, name, &|app| {
             app.now_playing_open = true;
