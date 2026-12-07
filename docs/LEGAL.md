@@ -106,7 +106,7 @@ paid offering.
   asset is copied.
 - No TIDAL logo, font or image ships in the repository. Since 0.9.1 the
   icons are Abyss's own family, drawn for the project (`src/ui/icons.rs`). The Abyss logo is an
-  original design (`scripts/generate-brand.cjs`, with SVG in `assets/logo.svg`). Cover art is loaded at run time
+  original design (`scripts/generate-brand.py`, with SVG in `assets/logo.svg`). Cover art is loaded at run time
   from TIDAL's image CDN and is not redistributed.
 - Animation timings and blur parameters were measured from TIDAL's desktop
   app and re-implemented in Rust (`src/ui/tilt.rs`, `src/ui/fx.rs`). No TIDAL

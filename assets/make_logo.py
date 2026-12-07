@@ -1,7 +1,7 @@
-"""Compatibility entry point. Generates the original Abyss vortex resources.
-Requires the existing Node.js runtime, no Python packages.
+"""Compatibility entry point: generates the Abyss logo, icon and social preview.
+Same as `python scripts/generate-brand.py` (needs numpy and Pillow).
 """
 from pathlib import Path
-import subprocess
+import runpy
 
-subprocess.run(["node", str(Path(__file__).resolve().parent.parent / "scripts" / "generate-brand.cjs")], check=True)
+runpy.run_path(str(Path(__file__).resolve().parent.parent / "scripts" / "generate-brand.py"), run_name="__main__")

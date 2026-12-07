@@ -6,7 +6,7 @@
 - Network access for the first build: `lindera-ipadic` downloads the IPADIC
   dictionary in its build script. Alternatively build with
   `--no-default-features --features ui-iced`.
-- Optional: Python + Pillow to regenerate the logo (`python assets/make_logo.py`).
+- Optional: Python with numpy and Pillow to regenerate the logo (`python scripts/generate-brand.py`).
 
 ## Build and run
 
@@ -139,7 +139,8 @@ locally with `scripts/release-notes.ps1`.
 ## Abyss phase A validation
 
 Use `node scripts/check-i18n.cjs` for offline catalog and fixed-text checks.
-Use `node scripts/generate-brand.cjs` to regenerate the shared SVG, PNG and ICO.
+Use `python scripts/generate-brand.py` (numpy + Pillow) to regenerate the logo SVG, PNG,
+ICO and `docs/brand/social-preview.png` from the same geometry.
 The Rust package remains `tide` for lockfile continuity; the binary target and
 Windows metadata are Abyss. Repository links and the User-Agent point to RaunaCO/Abyss.
 Legacy diagnostic TIDE environment variables and DPAPI entropy are compatibility
