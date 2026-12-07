@@ -27,13 +27,27 @@ and a project page that shows the app.
   is turned off. No administrator rights.
 - **Animations** (Settings > Appearance): follow Windows (as before), always
   reduced, or always full, whatever Windows says.
+- **Smoothness** (Settings > Appearance): the moving lights, glass, lyrics and
+  playing bars now run at the refresh rate of the monitor the window is on
+  (200 Hz on a 200 Hz screen; it follows the window to another monitor)
+  instead of a fixed 30 frames a second. "Power saver" keeps the old 30 fps.
+  Behind other windows it still drops to 10 fps, and at rest it draws nothing.
 - **Artwork cache** (Settings > About > System): how much space the saved
   covers take, and a button to clear them.
 - **Keyboard shortcuts** are listed in Settings > About, drawn as key caps.
 - The explicit badge in the player bar no longer shrinks to a sliver beside
   a long title.
-- The Library's album list plays too: hovering a row shows the grid's round
-  play button over its picture, and each row shows the album's stars.
+- Clicking an album in the Library's list view did nothing (it tried to
+  unfold it in place, which only the grid does): it now opens the album.
+  Hovering a row also shows the grid's round play button over its picture,
+  and each row shows the album's stars.
+- Playing a track from the Library's track grid plays on through the
+  Library, as the list does, instead of stopping after that one track.
+- Local tracks get their stars in the player bar too.
+- Every track list (album, artist, mix, search) follows the "Show ratings"
+  setting.
+- Keyboard shortcuts work with Caps Lock on (Ctrl+F, Ctrl+L, M and others
+  were case-sensitive).
 - An album's page keeps its Rating column in a narrower window (down to
   600 px of list, where it used to go below 840), so ratings no longer
   vanish with half a screen or the side panel open.

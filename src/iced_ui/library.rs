@@ -668,12 +668,23 @@ impl App {
                     Task::none()
                 }
             },
-            // In the collection, albums unfold in place (MusicBee style).
-            Item::Album(a) if self.page == Page::MyAlbums => self.toggle_album_inline(a),
+            // In the collection's grid, albums unfold in place (MusicBee
+            // style); the list view has no room to unfold, so a row opens
+            // the album's page like everywhere else.
+            Item::Album(a) if self.page == Page::MyAlbums && self.lib_grid("albums") => self.toggle_album_inline(a),
             Item::Album(a) => self.navigate(Page::Album(a.id)),
             Item::Playlist(p) => self.navigate(Page::Playlist(p.uuid.clone())),
             Item::Artist(a) => self.navigate(Page::Artist(a.id)),
             Item::Mix(m) => self.navigate(Page::Mix(m.id.clone())),
+            // A card in the Library's track grid plays on through the
+            // Library from there, as a row of its list does (not that track alone).
+            Item::Track(t) if self.page == Page::MyTracks => {
+                let tracks = self.page_tracks();
+                match tracks.iter().position(|x| x.id == t.id) {
+                    Some(ix) => self.play_tracks(tracks, ix),
+                    None => self.play_tracks(vec![t.clone()], 0),
+                }
+            }
             Item::Track(t) => self.play_tracks(vec![t.clone()], 0),
         }
     }

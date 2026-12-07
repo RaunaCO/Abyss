@@ -156,6 +156,11 @@ pub fn ambient_time() -> f32 {
 /// share every frame.
 pub fn ambient_deadline(now: Instant) -> Option<Instant> {
     let every = super::motion::ambient_next(now, false)?.saturating_duration_since(now);
+    // At the display's rate every surface simply takes the next vsync (a
+    // timer grid of ~5 ms would beat against the refresh).
+    if super::motion::at_display_rate() {
+        return Some(now);
+    }
     Some(grid_deadline(now, every))
 }
 
@@ -664,7 +669,7 @@ impl<Message, Theme> Widget<Message, Theme, iced::Renderer> for Glass<'_, Messag
             // A still pane: only the player bar's ambient light asks for frames.
             if let Event::Window(window::Event::RedrawRequested(now)) = event {
                 if self.wants_ambient_frames() {
-                    shell.request_redraw_at(ambient_deadline(*now).unwrap_or(*now + std::time::Duration::from_millis(33)));
+                    shell.request_redraw_at(ambient_deadline(*now).unwrap_or(*now + super::motion::frame_interval()));
                 }
             }
         } else {
@@ -687,7 +692,7 @@ impl<Message, Theme> Widget<Message, Theme, iced::Renderer> for Glass<'_, Messag
                 Event::Mouse(mouse::Event::CursorLeft) if state.hover > 0.0 => wake = true,
                 Event::Window(window::Event::RedrawRequested(now)) => {
                     if self.wants_ambient_frames() {
-                        shell.request_redraw_at(ambient_deadline(*now).unwrap_or(*now + std::time::Duration::from_millis(33)));
+                        shell.request_redraw_at(ambient_deadline(*now).unwrap_or(*now + super::motion::frame_interval()));
                     }
                     let dt = state.last.map_or(1.0 / 60.0, |l| now.saturating_duration_since(l).as_secs_f32()).clamp(1.0 / 240.0, 0.05);
                     state.over = over;

@@ -801,5 +801,9 @@
   "shortcut.home": "Accueil",
   "shortcut.settings": "Paramètres",
   "shortcut.zoom": "Agrandir / réduire / réinitialiser",
-  "shortcut.close": "Fermer un menu, un panneau ou le plein écran"
+  "shortcut.close": "Fermer un menu, un panneau ou le plein écran",
+  "smooth.title": "Fluidité",
+  "smooth.desc": "Les arrière-plans, le verre et les paroles bougent à la fréquence de votre écran. Économie les garde à 30 images par seconde et utilise moins de CPU.",
+  "smooth.display": "Écran ({0} Hz)",
+  "smooth.saver": "Économie (30 i/s)"
 }

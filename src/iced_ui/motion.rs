@@ -30,7 +30,7 @@
 //! | Track info on a new track | [`FAST`] 91 ms from 70 % and 3 px; a skip mid-way continues from where it is | quartic | `wash::appear` |
 //! | Bar cover on a new track | [`COVER_FADE`] 195 ms cross-fade over the previous cover | quartic | `player_bar` |
 //! | Ambient colour after a track change | [`AMBIENT`] 585 ms | cubic ([`ease_out_soft`]) | `theme_fade`, palette |
-//! | Ambient drift (banners, bar, backdrop) | 30 fps focused / 10 fps behind ([`ambient_interval`]), on one shared grid (`liquid_glass::ambient_deadline`); comes to rest over [`AMBIENT_SETTLE`] after [`AMBIENT_IDLE`] without input while nothing plays | [`ambient_clock`] | `liquid_glass`, `gpu/backdrop` |
+//! | Ambient drift (banners, bar, backdrop) | the display's Hz focused (30 fps with Smoothness off) / 10 fps behind ([`ambient_interval`]), on one shared grid (`liquid_glass::ambient_deadline`); comes to rest over [`AMBIENT_SETTLE`] after [`AMBIENT_IDLE`] without input while nothing plays | [`ambient_clock`] | `liquid_glass`, `gpu/backdrop` |
 //! | Wheel | 99 px a notch, 63 % in 75 ms | exponential | `glide` |
 //! | Opened by a key | instant ([`keyed`]) | — | search, pages, menus |
 //!
@@ -207,8 +207,49 @@ pub fn ambient_next(now: Instant, slow: bool) -> Option<Instant> {
     ambient_moving(now).then(|| now + if slow { slow_interval() } else { interval() })
 }
 
+/// The ambient motion runs at the display's refresh rate (on) or at the
+/// thrifty 30 frames a second of earlier versions (off). Settings >
+/// Appearance > Smoothness; on by default.
+static FULL_RATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Refresh rate (Hz) of the monitor the window is on (kept by `winhit`).
+static REFRESH_HZ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(60);
+
+pub fn set_full_rate(on: bool) {
+    FULL_RATE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn full_rate() -> bool {
+    FULL_RATE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The window moved to (or opened on) a monitor refreshing `hz` times a second.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn set_refresh_hz(hz: u32) {
+    // 0 and 1 mean "the hardware's default"; nothing real goes past 500.
+    if (24..=500).contains(&hz) {
+        REFRESH_HZ.store(hz, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn refresh_hz() -> u32 {
+    REFRESH_HZ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One refresh of the monitor the window is on.
+fn display_frame() -> Duration {
+    Duration::from_secs_f64(1.0 / f64::from(refresh_hz().max(24)))
+}
+
+/// Whether ambient motion should follow the display now: the setting is on
+/// and the window has the focus (behind other windows it drops to 10 fps).
+pub fn at_display_rate() -> bool {
+    full_rate() && focused()
+}
+
 fn interval() -> Duration {
-    if focused() {
+    if at_display_rate() {
+        display_frame()
+    } else if focused() {
         Duration::from_millis(33)
     } else {
         Duration::from_millis(100)
@@ -216,15 +257,25 @@ fn interval() -> Duration {
 }
 
 fn slow_interval() -> Duration {
-    if focused() {
+    if at_display_rate() {
+        display_frame()
+    } else if focused() {
         Duration::from_millis(50)
     } else {
         Duration::from_millis(125)
     }
 }
 
+/// The pace of continuous motion that is not an animation with an end (the
+/// lyrics sharpening, the playing bars): the display's refresh with
+/// [`at_display_rate`], else 30 fps (10 behind other windows).
+pub fn frame_interval() -> Duration {
+    interval()
+}
+
 /// Frame interval of the slow ambient motion (the cover's drifting lights,
-/// the liquid flow, the playing bars): 30 fps while the window has the focus,
+/// the liquid flow, the playing bars): the display's refresh rate while the
+/// window has the focus ([`at_display_rate`]; 30 fps with the setting off),
 /// 10 fps behind other windows. Every frame redraws the whole window (about
 /// 5 ms of CPU), so an ambient effect left at 30 fps in the background cost
 /// ~15 % of a core for a picture nobody was looking at closely. Once the

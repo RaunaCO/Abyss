@@ -1300,7 +1300,7 @@ fn album_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
         secondary,
     );
     let head_h = metrics.h();
-    let style = RowStyle::new(false, false, true).fit(width);
+    let style = RowStyle::new(false, false, true).rated(app).fit(width);
     let list = if tracks.is_empty() {
         widgets::notice(Icon::Album, crate::i18n::t("this_album_has_no_available_tracks"))
     } else if tracks.iter().any(|t| t.volume_number > 1) {
@@ -1377,7 +1377,7 @@ fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
     let head_h = metrics.h();
     let mut c = column![head];
     if !tracks.is_empty() {
-        let style = RowStyle::new(true, true, false).fit(width);
+        let style = RowStyle::new(true, true, false).rated(app).fit(width);
         c = c.push(section_title(crate::i18n::t("top_tracks")));
         c = c.push(track_list(app, tracks, None, head_h + widgets::SECTION_H, style, |_, t| MenuTarget::Track(t.clone())));
     }
@@ -1486,7 +1486,7 @@ fn mix_page<'a>(app: &'a App, id: &str, width: f32) -> Element<'a, Message> {
         play_pills(app, !tracks.is_empty()),
         Vec::new(),
     );
-    let style = RowStyle::new(true, true, false).fit(width);
+    let style = RowStyle::new(true, true, false).rated(app).fit(width);
     column![head, track_list(app, tracks, None, metrics.h(), style, |_, t| MenuTarget::Track(t.clone()))].into()
 }
 
@@ -1518,7 +1518,7 @@ fn search_page<'a>(app: &'a App, q: &str, width: f32) -> Element<'a, Message> {
             }
             if !r.tracks.is_empty() {
                 c = c.push(section_title(crate::i18n::t("tracks")));
-                let style = RowStyle::new(true, true, false).fit(width);
+                let style = RowStyle::new(true, true, false).rated(app).fit(width);
                 // Where the list starts: the title and, when there is one, the top result.
                 let top = if r.top.is_some() { widgets::SECTION_H + TOP_HIT_H } else { 0.0 };
                 let y0 = TITLE_H + top + widgets::SECTION_H;

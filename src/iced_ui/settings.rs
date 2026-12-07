@@ -733,12 +733,24 @@ fn appearance<'a>(app: &'a App) -> Element<'a, Message> {
                 .collect(),
         )
     };
+    let smooth = {
+        let on = super::motion::full_rate();
+        let hz = super::motion::refresh_hz();
+        choice_row(
+            crate::i18n::t("smooth.title"),
+            crate::i18n::t("smooth.desc").to_string(),
+            vec![
+                (crate::i18n::text("smooth.display", &[hz.to_string()]), on, Message::SetSmooth(true)),
+                (crate::i18n::t("smooth.saver").to_string(), !on, Message::SetSmooth(false)),
+            ],
+        )
+    };
     column![
         group(
             Icon::Sun,
             crate::i18n::t("interface"),
             crate::i18n::t("theme_accent_and_control_size"),
-            vec![lang_row, theme_row, accent_row, zoom_row, motion, welcome]
+            vec![lang_row, theme_row, accent_row, zoom_row, motion, smooth, welcome]
         ),
         group(Icon::Fullscreen, crate::i18n::t("full_screen"), crate::i18n::t("playback_background"), vec![bg_row]),
     ]

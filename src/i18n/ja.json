@@ -801,5 +801,9 @@
   "shortcut.home": "ホーム",
   "shortcut.settings": "設定",
   "shortcut.zoom": "拡大 / 縮小 / リセット",
-  "shortcut.close": "メニュー、パネル、全画面を閉じる"
+  "shortcut.close": "メニュー、パネル、全画面を閉じる",
+  "smooth.title": "なめらかさ",
+  "smooth.desc": "背景、ガラス、歌詞を画面のリフレッシュレートで動かします。「省電力」は毎秒 30 フレームに抑え、CPU の使用を減らします。",
+  "smooth.display": "画面 ({0} Hz)",
+  "smooth.saver": "省電力 (30 fps)"
 }

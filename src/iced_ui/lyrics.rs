@@ -479,8 +479,16 @@ impl shader::Program<Message> for Lyrics {
                     return Some(Action::request_redraw());
                 }
                 if self.playing {
-                    // The next line sharpens slowly: 30 frames a second is plenty.
-                    return Some(Action::request_redraw_at(*now + std::time::Duration::from_millis(if reduced { 100 } else { 33 })));
+                    // The next line sharpens slowly, at the display's pace
+                    // (Settings > Smoothness; 30 fps with it off).
+                    if reduced {
+                        return Some(Action::request_redraw_at(*now + std::time::Duration::from_millis(100)));
+                    }
+                    return Some(if super::motion::at_display_rate() {
+                        Action::request_redraw()
+                    } else {
+                        Action::request_redraw_at(*now + super::motion::frame_interval())
+                    });
                 }
                 None
             }

@@ -404,6 +404,11 @@ mod native {
     const WM_DPICHANGED: u32 = 0x02E0;
     const WM_ENTERSIZEMOVE: u32 = 0x0231;
     const WM_EXITSIZEMOVE: u32 = 0x0232;
+    const WM_DISPLAYCHANGE: u32 = 0x007E;
+    const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+
+    /// The monitor the window was last on (to read its refresh rate once per change).
+    static MONITOR: AtomicIsize = AtomicIsize::new(0);
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     const SM_CXSIZEFRAME: i32 = 32;
@@ -466,6 +471,35 @@ mod native {
             PREV.store(prev, Ordering::Release);
         }
         log::info!("chrome: native hit-testing installed");
+        note_refresh(hwnd);
+    }
+
+    /// Tell the motion clock how often the monitor under the window refreshes.
+    fn note_refresh(hwnd: isize) {
+        use windows_sys::Win32::Graphics::Gdi::{
+            EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW,
+            MONITOR_DEFAULTTONEAREST,
+        };
+        // SAFETY: `hwnd` is our live window; the structures are sized and
+        // outlive the calls; the device name is NUL-terminated by the system.
+        let hz = unsafe {
+            let monitor = MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFOEXW = std::mem::zeroed();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut _) == 0 {
+                return;
+            }
+            let mut mode: DEVMODEW = std::mem::zeroed();
+            mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(info.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
+                return;
+            }
+            mode.dmDisplayFrequency
+        };
+        if hz != crate::iced_ui::motion::refresh_hz() {
+            log::info!("chrome: the window's monitor refreshes at {hz} Hz");
+        }
+        crate::iced_ui::motion::set_refresh_hz(hz);
     }
 
     unsafe extern "system" fn proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -488,6 +522,17 @@ mod native {
             }
             WM_ENTERSIZEMOVE => IN_SIZE_MOVE.store(true, Ordering::Relaxed),
             WM_EXITSIZEMOVE => IN_SIZE_MOVE.store(false, Ordering::Relaxed),
+            // On another monitor now (dragged, Win+Shift+arrow, restored),
+            // maybe a faster or slower one.
+            WM_WINDOWPOSCHANGED => {
+                // SAFETY: `hwnd` is our live window.
+                let monitor = unsafe { windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(hwnd as _, 2) } as isize;
+                if MONITOR.swap(monitor, Ordering::Relaxed) != monitor {
+                    note_refresh(hwnd);
+                }
+            }
+            // The display settings changed (a new refresh rate, a monitor added).
+            WM_DISPLAYCHANGE => note_refresh(hwnd),
             WM_DPICHANGED => {
                 // winit keeps the window's *logical* size across monitors, so
                 // dragging it from a 100 % screen onto a 125 % one makes it 25 %

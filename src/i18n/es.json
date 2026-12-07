@@ -801,5 +801,9 @@
   "shortcut.home": "Inicio",
   "shortcut.settings": "Ajustes",
   "shortcut.zoom": "Ampliar / reducir / restablecer",
-  "shortcut.close": "Cerrar un menú, panel o pantalla completa"
+  "shortcut.close": "Cerrar un menú, panel o pantalla completa",
+  "smooth.title": "Fluidez",
+  "smooth.desc": "Los fondos, el cristal y las letras se mueven a la frecuencia de tu pantalla. Ahorro los deja a 30 fotogramas por segundo y usa menos CPU.",
+  "smooth.display": "Pantalla ({0} Hz)",
+  "smooth.saver": "Ahorro (30 fps)"
 }

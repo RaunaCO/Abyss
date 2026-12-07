@@ -578,7 +578,7 @@ impl iced::widget::canvas::Program<Message> for LoadingDots {
         if !self.reduced {
             if let iced::Event::Window(iced::window::Event::RedrawRequested(at)) = event {
                 start.get_or_insert(*at);
-                return Some(iced::widget::Action::request_redraw_at(*at + std::time::Duration::from_millis(33)));
+                return Some(iced::widget::Action::request_redraw_at(*at + super::motion::frame_interval()));
             }
         }
         None

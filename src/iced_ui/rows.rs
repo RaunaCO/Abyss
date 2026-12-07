@@ -55,6 +55,12 @@ impl RowStyle {
         Self { cover, album, number, date: false, bpm: false, rating: true, compact: false, tiny: false, sortable: None }
     }
 
+    /// The rating column follows Settings > show ratings, as everywhere.
+    pub fn rated(mut self, app: &App) -> Self {
+        self.rating &= app.settings.lock().show_ratings;
+        self
+    }
+
     /// Drop optional columns (BPM, then date added, then rating) when the list
     /// is `width` design px wide, so the title always keeps readable room. A
     /// list with no album column (an album's own page) has that room to spare,

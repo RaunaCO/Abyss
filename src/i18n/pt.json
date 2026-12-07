@@ -801,5 +801,9 @@
   "shortcut.home": "Início",
   "shortcut.settings": "Configurações",
   "shortcut.zoom": "Ampliar / reduzir / redefinir",
-  "shortcut.close": "Fechar um menu, painel ou tela cheia"
+  "shortcut.close": "Fechar um menu, painel ou tela cheia",
+  "smooth.title": "Fluidez",
+  "smooth.desc": "Fundos, vidro e letras se movem na taxa de atualização da sua tela. Economia os mantém a 30 quadros por segundo e usa menos CPU.",
+  "smooth.display": "Tela ({0} Hz)",
+  "smooth.saver": "Economia (30 fps)"
 }

@@ -249,12 +249,28 @@ pub(super) fn play_something(app: &mut App) {
 fn motion_on_app_idle_home_asks_for_no_frames() {
     let _theme = theme::THEME_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = booted_app();
+    // Smoothness at the screen's rate (the default), on a 200 Hz monitor
+    // (after the boot, which applies the profile's own setting).
+    motion::set_full_rate(true);
+    motion::set_refresh_hz(200);
     let mut screen = Screen::new(app.viewport);
     screen.settle(&mut app);
     // Nothing moves by itself: no frame subscription.
     assert!(!app.animating(), "animating at rest: now {} ambient {}", app.animating_now(), app.animating_ambient());
-    // In use: the featured pane's lights drift on the shared 30 fps ambient
+    // In use: the featured pane's lights drift at the display's refresh rate.
+    let at_screen_rate = screen.frames_asked(&mut app, Duration::from_millis(1000), VSYNC_200);
+    assert!(at_screen_rate >= 150, "the drift at 200 Hz: {at_screen_rate} frames in 1 s");
+    // ...and idle with nothing playing it still comes to rest: no frames at all.
+    motion::idle_for_tests();
+    let _ = screen.frames_asked(&mut app, Duration::from_millis(3000), VSYNC_200);
+    let frames = screen.frames_asked(&mut app, Duration::from_millis(1500), VSYNC_200);
+    assert_eq!(frames, 0, "widgets kept asking for frames on the idle Home at the screen's rate");
+
+    // Smoothness: Power saver. The lights drift on the shared 30 fps ambient
     // grid (`liquid_glass::ambient_deadline`), not at vsync.
+    motion::set_full_rate(false);
+    motion::note_input();
+    let _ = screen.frames_asked(&mut app, Duration::from_millis(800), VSYNC_200);
     let (vsync, timed) = screen.frames_split(&mut app, Duration::from_millis(1000), VSYNC_200);
     assert_eq!(vsync, 0, "nothing should ask for vsync frames at rest");
     assert!(timed <= 35, "the drift on its 30 fps grid: {timed} frames in 1 s");
@@ -273,6 +289,7 @@ fn motion_on_app_idle_home_asks_for_no_frames() {
     let (vsync, timed) = screen.frames_split(&mut app, Duration::from_millis(1000), VSYNC_200);
     assert_eq!(vsync, 0, "a settled hover asks for no vsync frames");
     assert!(timed > 0, "input wakes the drift again");
+    motion::set_full_rate(true);
 }
 
 #[test]

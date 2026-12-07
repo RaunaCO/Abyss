@@ -101,6 +101,9 @@ pub struct Settings {
     /// Animations: 0 follows Windows, 1 always reduced, 2 always full
     /// (`shared::lyrics::MOTION_*`).
     pub motion: u8,
+    /// Ambient motion (backgrounds, glass, lyrics) at the display's refresh
+    /// rate (true) or at 30 frames a second, which uses less CPU.
+    pub smooth_motion: bool,
     /// Library: last category shown ("tracks", "albums", "artists") and the
     /// list (false) / grid (true) choice of each.
     pub lib_last: String,
@@ -211,6 +214,7 @@ impl Default for Settings {
             light_theme: false,
             accent: crate::shared::DEFAULT_ACCENT,
             motion: 0,
+            smooth_motion: true,
             lib_last: "tracks".into(),
             lib_grid: Default::default(),
             user_email: None,

@@ -75,7 +75,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     )
                 }))
                 .push(icon_button(Icon::More, 15.0, theme::text_secondary(), Message::OpenMenu(MenuTarget::Track(track.clone()))))
-                .push((!compact && !local && app.settings.lock().show_ratings).then(|| stars(app, track.id, false)))
+                // Local files are rated like any track (the rows show their stars too).
+                .push((!compact && app.settings.lock().show_ratings).then(|| stars(app, track.id, false)))
                 .spacing(10)
                 .align_y(Alignment::Center)
                 .into()

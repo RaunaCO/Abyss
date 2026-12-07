@@ -599,6 +599,8 @@ pub enum Message {
     /// Sleep timer: None off, Some(0) at the end of the track, Some(m) in m minutes.
     SetSleep(Option<u32>),
     SetMotion(u8),
+    /// Ambient motion at the display's refresh rate (true) or 30 fps.
+    SetSmooth(bool),
     ToggleAutostart,
     CacheMeasured(u64),
     ClearCache,
@@ -670,6 +672,7 @@ impl App {
         theme::set_light(settings.lock().light_theme);
         theme::set_accent(settings.lock().accent);
         crate::shared::lyrics::set_motion_preference(settings.lock().motion);
+        motion::set_full_rate(settings.lock().smooth_motion);
         crate::shared::zoom::set_zoom(
             std::env::var("TIDE_ZOOM").ok().and_then(|z| z.parse().ok()).unwrap_or_else(|| settings.lock().zoom).clamp(0.5, 2.0),
         );
@@ -1293,7 +1296,8 @@ impl App {
                 }
                 Task::none()
             }
-            Key::Character(c) if ctrl => match c {
+            // Letters match with Caps Lock or Shift too.
+            Key::Character(c) if ctrl => match c.to_ascii_lowercase().as_str() {
                 "f" | "l" => {
                     self.search_open = self.signed_in;
                     iced::widget::operation::focus(widgets::SEARCH_ID)
@@ -1306,7 +1310,7 @@ impl App {
                 "0" => self.set_zoom_level(1.0),
                 _ => Task::none(),
             },
-            Key::Character("m") if !ctrl => {
+            Key::Character(c) if !ctrl && c.eq_ignore_ascii_case("m") => {
                 self.toggle_mute();
                 Task::none()
             }
@@ -1572,7 +1576,7 @@ impl App {
             // The meters, about 30 times a second while the equaliser shows.
             subs.push(every(33).map(|_| Message::Eq(equalizer::EqMsg::Meter)));
         }
-        if self.animating_now() {
+        if self.animating_now() || (self.animating_ambient() && motion::at_display_rate()) {
             subs.push(window::frames().map(|_| Message::Frame));
         } else if self.animating_ambient() {
             subs.push(every(AMBIENT_FRAME_MS).map(|_| Message::Frame));

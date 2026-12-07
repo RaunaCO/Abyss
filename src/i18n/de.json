@@ -801,5 +801,9 @@
   "shortcut.home": "Startseite",
   "shortcut.settings": "Einstellungen",
   "shortcut.zoom": "Vergrößern / verkleinern / zurücksetzen",
-  "shortcut.close": "Menü, Bereich oder Vollbild schließen"
+  "shortcut.close": "Menü, Bereich oder Vollbild schließen",
+  "smooth.title": "Flüssigkeit",
+  "smooth.desc": "Hintergründe, Glas und Songtexte bewegen sich mit der Bildwiederholrate Ihres Bildschirms. Sparen hält sie bei 30 Bildern pro Sekunde und braucht weniger CPU.",
+  "smooth.display": "Bildschirm ({0} Hz)",
+  "smooth.saver": "Sparen (30 fps)"
 }

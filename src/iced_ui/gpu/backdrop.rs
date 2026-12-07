@@ -83,7 +83,7 @@ impl shader::Program<Message> for Backdrop {
         }
         // The lights and the turning cover move slowly: on the ambient grid.
         let ambient = crate::iced_ui::liquid_glass::ambient_deadline(*now);
-        let soon = *now + crate::iced_ui::motion::ambient_interval().min(std::time::Duration::from_millis(33));
+        let soon = *now + crate::iced_ui::motion::ambient_interval().min(crate::iced_ui::motion::frame_interval());
         Some(Action::request_redraw_at(ambient.unwrap_or(soon)))
     }
 

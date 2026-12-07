@@ -404,6 +404,51 @@ pub(super) fn playing_app() -> (App, Vec<Track>, Album) {
     (app, tracks, album)
 }
 
+/// Reported on 1.9.0: in the Library's album list a click did nothing (it
+/// unfolded the album in place, which only the grid draws). Every section, in
+/// both views: a click opens or plays what was clicked.
+#[test]
+#[ignore = "requires an isolated profile; changes the Library's view settings in it"]
+fn library_items_open_in_the_list_and_in_the_grid() {
+    let (mut app, tracks, album) = playing_app();
+    let artist = Artist::parse(&json!({"id":1, "name":"Artista"})).unwrap();
+    app.fav_artists = Load::Ready(vec![artist.clone()]);
+    app.fav_tracks = Load::Ready(tracks.clone());
+    app.apply_sorts();
+    for grid in [false, true] {
+        // Albums.
+        drop(app.update(Message::Navigate(Page::MyAlbums)));
+        drop(app.update(Message::LibGrid("albums", grid)));
+        app.expanded_album = None;
+        drop(app.update(Message::OpenItem(Item::Album(album.clone()))));
+        if grid {
+            assert_eq!(app.page, Page::MyAlbums, "the grid unfolds the album in place");
+            assert_eq!(app.expanded_album, Some(album.id));
+        } else {
+            assert_eq!(app.page, Page::Album(album.id), "the list opens the album's page");
+        }
+        // Its play button plays it, in both views.
+        drop(app.update(Message::Navigate(Page::MyAlbums)));
+        drop(app.update(Message::PlayItem(Item::Album(album.clone()))));
+        assert_eq!(app.now.as_ref().map(|n| n.track.id), Some(tracks[0].id));
+        // Artists.
+        drop(app.update(Message::Navigate(Page::MyArtists)));
+        drop(app.update(Message::LibGrid("artists", grid)));
+        drop(app.update(Message::OpenItem(Item::Artist(artist.clone()))));
+        assert_eq!(app.page, Page::Artist(artist.id), "grid {grid}");
+    }
+    // Tracks: a card of the grid plays on through the Library from there.
+    drop(app.update(Message::Navigate(Page::MyTracks)));
+    drop(app.update(Message::LibGrid("tracks", true)));
+    let second = app.page_tracks()[1].clone();
+    drop(app.update(Message::OpenItem(Item::Track(second.clone()))));
+    assert_eq!(app.now.as_ref().map(|n| n.track.id), Some(second.id));
+    assert_eq!(app.queue.len(), tracks.len(), "the whole Library is queued, not one track");
+    drop(app.update(Message::LibGrid("tracks", false)));
+    drop(app.update(Message::LibGrid("albums", true)));
+    drop(app.update(Message::LibGrid("artists", true)));
+}
+
 /// Reported on 1.7.1: the side panel's close button did not close the lyrics.
 #[test]
 #[ignore = "requires an isolated profile and a wgpu adapter; runs offscreen"]

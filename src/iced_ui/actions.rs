@@ -378,6 +378,13 @@ impl App {
                 self.set_sleep(minutes);
                 Task::none()
             }
+            Message::SetSmooth(on) => {
+                super::motion::set_full_rate(on);
+                let mut s = self.settings.lock();
+                s.smooth_motion = on;
+                s.save();
+                Task::none()
+            }
             Message::SetMotion(preference) => {
                 crate::shared::lyrics::set_motion_preference(preference);
                 let mut s = self.settings.lock();

@@ -801,5 +801,9 @@
   "shortcut.home": "Home",
   "shortcut.settings": "Settings",
   "shortcut.zoom": "Zoom in / out / reset",
-  "shortcut.close": "Close a menu, panel or full screen"
+  "shortcut.close": "Close a menu, panel or full screen",
+  "smooth.title": "Smoothness",
+  "smooth.desc": "Backgrounds, glass and lyrics move at your screen's refresh rate. Power saver keeps them at 30 frames a second and uses less CPU.",
+  "smooth.display": "Screen ({0} Hz)",
+  "smooth.saver": "Power saver (30 fps)"
 }
