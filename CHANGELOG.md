@@ -32,6 +32,11 @@ and a project page that shows the app.
 - **Keyboard shortcuts** are listed in Settings > About, drawn as key caps.
 - The explicit badge in the player bar no longer shrinks to a sliver beside
   a long title.
+- The Library's album list plays too: hovering a row shows the grid's round
+  play button over its picture, and each row shows the album's stars.
+- An album's page keeps its Rating column in a narrower window (down to
+  600 px of list, where it used to go below 840), so ratings no longer
+  vanish with half a screen or the side panel open.
 - Dragging the window onto a monitor with a different scale (say from 100 %
   to 125 %) no longer makes it bigger under the pointer: it keeps its size in
   pixels and only the interface follows the new scale. winit kept the

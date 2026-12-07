@@ -705,6 +705,27 @@ pub fn grid_card<'a>(app: &App, item: &Item, width: f32) -> Element<'a, Message>
     catalogue_card(item, width, rating)
 }
 
+/// The round play button shown over a cover while it is hovered, `size` px
+/// across (34 on cards, 28 on the Library's list rows).
+pub fn round_play<'a>(msg: Message, size: f32) -> button::Button<'a, Message> {
+    button(container(icon(Icon::Play, (size * 0.53).round(), theme::button_text())).center(size))
+        .padding(0)
+        .style(move |_, status| {
+            let bg = match status {
+                button::Status::Hovered => theme::accent(),
+                button::Status::Pressed => theme::with_alpha(theme::accent(), 0.7),
+                _ => theme::button(),
+            };
+            button::Style {
+                background: Some(bg.into()),
+                border: Border { radius: (size / 2.0).into(), ..Default::default() },
+                shadow: Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: Vector::new(0.0, 4.0), blur_radius: 12.0 },
+                ..Default::default()
+            }
+        })
+        .on_press(msg)
+}
+
 fn catalogue_card<'a>(item: &Item, width: f32, rating: Option<(Element<'a, Message>, bool)>) -> Element<'a, Message> {
     let (title, subtitle, url, round) = item_text(item);
     let year = match item {
@@ -779,22 +800,7 @@ fn catalogue_card<'a>(item: &Item, width: f32, rating: Option<(Element<'a, Messa
     .spacing(7)
     .width(width);
     let body = if playable {
-        let play = button(container(icon(Icon::Play, 18.0, theme::button_text())).center(34))
-            .padding(0)
-            .style(|_, status| {
-                let bg = match status {
-                    button::Status::Hovered => theme::accent(),
-                    button::Status::Pressed => theme::with_alpha(theme::accent(), 0.7),
-                    _ => theme::button(),
-                };
-                button::Style {
-                    background: Some(bg.into()),
-                    border: Border { radius: 17.0.into(), ..Default::default() },
-                    shadow: Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: Vector::new(0.0, 4.0), blur_radius: 12.0 },
-                    ..Default::default()
-                }
-            })
-            .on_press(Message::PlayItem(item.clone()));
+        let play = round_play(Message::PlayItem(item.clone()), 34.0);
         let corner = container(play)
             .width(width)
             .height(width)

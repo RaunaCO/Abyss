@@ -56,11 +56,13 @@ impl RowStyle {
     }
 
     /// Drop optional columns (BPM, then date added, then rating) when the list
-    /// is `width` design px wide, so the title always keeps readable room.
+    /// is `width` design px wide, so the title always keeps readable room. A
+    /// list with no album column (an album's own page) has that room to spare,
+    /// so its ratings stay down to 600 px.
     pub fn fit(mut self, width: f32) -> Self {
         self.bpm &= width >= 1110.0;
         self.date &= width >= 1030.0;
-        self.rating &= width >= 840.0;
+        self.rating &= width >= if self.album { 840.0 } else { 600.0 };
         self.album &= width >= 700.0;
         self.compact = width < 510.0;
         self.tiny = width < 360.0;
@@ -548,5 +550,16 @@ mod tests {
         assert_eq!(shown(750.0), (false, false, false, true, false, false));
         assert_eq!(shown(500.0), (false, false, false, false, true, false));
         assert_eq!(shown(300.0), (false, false, false, false, true, true));
+    }
+
+    #[test]
+    fn an_album_page_keeps_its_ratings_in_a_narrower_window() {
+        // An album's page: number, no cover, no album column.
+        let album_page = RowStyle::new(false, false, true);
+        assert!(album_page.fit(760.0).rating, "half a 1440p screen, or with the side panel open");
+        assert!(album_page.fit(600.0).rating);
+        assert!(!album_page.fit(560.0).rating);
+        // With an album column the title needs the room first.
+        assert!(!RowStyle::new(true, true, false).fit(760.0).rating);
     }
 }

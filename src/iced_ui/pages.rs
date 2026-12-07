@@ -1552,6 +1552,8 @@ pub(super) const INITIAL_LIBRARY_BAR_H: f32 = 152.0;
 const CTRL_H: f32 = 32.0;
 /// Height of a Library list row (album or artist).
 const LIB_ROW_H: f32 = 62.0;
+/// The stars' column in the Library's album list (five 13 px stars and air).
+const LIB_STARS_W: f32 = 88.0;
 /// Height of Play / Shuffle over the Library's tracks, with the space under them.
 const LIB_ACTIONS_H: f32 = 36.0 + 16.0;
 
@@ -1752,6 +1754,7 @@ fn library_page(app: &App, width: f32) -> Element<'_, Message> {
                 album_grid(app, list, width)
             } else {
                 let range = visible_rows(app, app.lib_bar_h, LIB_ROW_H, list.len());
+                let show_ratings = app.settings.lock().show_ratings;
                 virtual_list(list.len(), LIB_ROW_H, range, |i| {
                     let album = &app.lib_albums[list[i]];
                     let tracks = if album.number_of_tracks == 1 {
@@ -1768,10 +1771,12 @@ fn library_page(app: &App, width: f32) -> Element<'_, Message> {
                     .filter(|(min, ..)| width >= *min)
                     .map(|(_, t, w)| (t, w))
                     .collect();
+                    let stars = (show_ratings && width >= 560.0).then(|| widgets::stars(app, album.id, true));
                     list_row(
                         cover(album.cover(160), 44.0, false),
                         album.title.clone(),
                         album.artist_names(),
+                        stars,
                         meta,
                         Item::Album(album.clone()),
                     )
@@ -1798,6 +1803,7 @@ fn library_page(app: &App, width: f32) -> Element<'_, Message> {
                         cover(artist.picture(320), 44.0, true),
                         artist.name.clone(),
                         crate::i18n::t("artist").into(),
+                        None,
                         Vec::new(),
                         Item::Artist(artist.clone()),
                     )
@@ -1823,12 +1829,24 @@ fn page_error<'a>(error: &str, retry: Message) -> Element<'a, Message> {
 
 /// An album or artist in the Library's list view (GPUI's `album_row` /
 /// `artist_row`): 62 px with a rule under it, a 44 px picture, the name over
-/// the artist and, for albums, year, tracks and length where there is room.
-fn list_row<'a>(art: Element<'a, Message>, t: String, sub: String, meta: Vec<(String, f32)>, item: Item) -> Element<'a, Message> {
+/// the artist and, for albums, the stars, year, tracks and length where there
+/// is room. A click opens it; as on the grid's cards, a play button over the
+/// picture (while the row is hovered) plays it.
+fn list_row<'a>(
+    art: Element<'a, Message>,
+    t: String,
+    sub: String,
+    stars: Option<Element<'a, Message>>,
+    meta: Vec<(String, f32)>,
+    item: Item,
+) -> Element<'a, Message> {
     let names =
         column![line(t, scale::TYPE_SMALL, theme::text()).font(widgets::medium()), line(sub, theme::TYPE_LABEL, theme::text_secondary())]
             .spacing(2);
     let mut r = row![art, container(names).width(Length::Fill).clip(true)].spacing(14).align_y(Alignment::Center);
+    if let Some(stars) = stars {
+        r = r.push(container(stars).width(LIB_STARS_W).align_x(alignment::Horizontal::Left));
+    }
     for (value, w) in meta {
         r = r.push(container(line(value, theme::TYPE_LABEL, theme::text_secondary())).width(w).clip(true));
     }
@@ -1843,9 +1861,11 @@ fn list_row<'a>(art: Element<'a, Message>, t: String, sub: String, meta: Vec<(St
         Item::Artist(a) => MenuTarget::Artist(a.clone()),
         _ => MenuTarget::Output,
     };
-    mouse_area(widgets::soft(button(r).width(Length::Fill).padding(0).on_press(Message::OpenItem(item)), 6.0))
-        .on_right_press(Message::OpenMenu(menu))
-        .into()
+    // The play button sits centred on the 44 px picture (12 px row padding).
+    let play = container(widgets::round_play(Message::PlayItem(item.clone()), 28.0)).center(44);
+    let over = container(row![Space::new().width(12), play]).height(LIB_ROW_H - 1.0).align_y(alignment::Vertical::Center);
+    let open = widgets::soft(button(r).width(Length::Fill).padding(0).on_press(Message::OpenItem(item)), 6.0);
+    mouse_area(iced::widget::hover(open, over)).on_right_press(Message::OpenMenu(menu)).into()
 }
 
 fn card_height(card_w: f32) -> f32 {
@@ -2627,6 +2647,48 @@ mod library_layout_tests {
             assert!(bounds.x >= 0.0 && bounds.x + bounds.width <= width + 0.01, "width {width}: {bounds:?}");
             assert!(bounds.y + bounds.height <= node.size().height + 0.01);
         }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; renders offscreen"]
+    fn a_library_list_row_plays_from_its_picture_and_opens_elsewhere() {
+        use iced::mouse;
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(super::super::INTER, iced::Pixels(16.0), None))
+            .expect("wgpu adapter for the offscreen layout test");
+        let album = crate::tidal::Album::parse(&serde_json::json!({"id": 2, "title": "Álbum", "artist": {"id": 1, "name": "Artista"}}))
+            .expect("album");
+        let size = iced::Size::new(700.0, LIB_ROW_H);
+        let click = |at: iced::Point| {
+            let mut row = list_row(
+                Space::new().width(44).height(44).into(),
+                album.title.clone(),
+                album.artist_names(),
+                None,
+                Vec::new(),
+                Item::Album(album.clone()),
+            );
+            let mut tree = Tree::new(row.as_widget());
+            let node = row.as_widget_mut().layout(&mut tree, &renderer, &layout::Limits::new(iced::Size::ZERO, size));
+            let layout = Layout::new(&node);
+            let mut messages = Vec::new();
+            for event in [mouse::Event::ButtonPressed(mouse::Button::Left), mouse::Event::ButtonReleased(mouse::Button::Left)] {
+                row.as_widget_mut().update(
+                    &mut tree,
+                    &iced::Event::Mouse(event),
+                    layout,
+                    mouse::Cursor::Available(at),
+                    &renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut iced::advanced::Shell::new(&mut messages),
+                    &layout.bounds(),
+                );
+            }
+            messages
+        };
+        // The play button over the picture (12 px padding + 22 px to its centre).
+        assert!(matches!(click(iced::Point::new(34.0, 30.0)).as_slice(), [Message::PlayItem(Item::Album(_))]));
+        // The rest of the row opens the album.
+        assert!(matches!(click(iced::Point::new(400.0, 30.0)).as_slice(), [Message::OpenItem(Item::Album(_))]));
     }
 }
 
