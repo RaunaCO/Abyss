@@ -43,9 +43,9 @@ jobs:
         run: cargo test --locked
 
 
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-audit
+      # Built from source: the prebuilt installer needs `unzip`, which the runner lacks.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
 
       - name: Audit
         run: cargo audit
