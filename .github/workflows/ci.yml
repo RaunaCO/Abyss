@@ -44,8 +44,13 @@ jobs:
 
 
       # Built from source: the prebuilt installer needs `unzip`, which the runner lacks.
+      # --force replaces a binary restored by the cache; a failure is shown as an annotation.
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        shell: bash
+        run: |
+          out=$(cargo install cargo-audit --locked --force 2>&1) || { echo "::error::$(echo "$out" | tail -n 8 | tr '\n' ' ')"; exit 1; }
 
       - name: Audit
-        run: cargo audit
+        shell: bash
+        run: |
+          out=$(cargo audit 2>&1) && echo "$out" || { echo "$out"; echo "::error::$(echo "$out" | grep -E "^(error|ID:|Crate:)" | tr '\n' ' ')"; exit 1; }
