@@ -345,37 +345,49 @@ pub fn open_exclusive(device: Option<&str>, rate: u32, source_bits: u32, shared:
 
             let mut client = None;
             let mut last_err = String::from("no format accepted");
-            for (container, valid, kind) in candidates {
-                let wanted = WaveFormat::new(container, valid, &kind, rate as usize, 2, None);
-                let mut ac = dev.get_iaudioclient().map_err(|e| e.to_string())?;
-                let fmt = match ac.is_supported_exclusive_with_quirks(&wanted) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        last_err = e.to_string();
-                        continue;
-                    }
-                };
-                let (_def, min) = ac.get_periods().map_err(|e| e.to_string())?;
-                let period = ac.calculate_aligned_period_near(min.max(30_000), Some(128), &fmt).unwrap_or(min);
-                match ac.initialize_client(&fmt, period, &Direction::Render, &ShareMode::Exclusive, false) {
-                    Ok(()) => {
-                        client = Some((ac, fmt, kind, valid));
-                        break;
-                    }
-                    Err(e) => {
-                        // Unaligned buffer: retry with the size the driver proposes.
-                        if let Ok(frames) = ac.get_bufferframecount() {
-                            let aligned = wasapi::calculate_period_100ns(frames as i64, rate as i64);
-                            if let Ok(mut ac2) = dev.get_iaudioclient() {
-                                if ac2.initialize_client(&fmt, aligned, &Direction::Render, &ShareMode::Exclusive, false).is_ok() {
-                                    client = Some((ac2, fmt, kind, valid));
-                                    break;
+            // Retry briefly on transient DEVICE_IN_USE right after an external shared-mode player (e.g. WebView2) stops.
+            'retry: for attempt in 0..5u8 {
+                if stop2.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                for &(container, valid, kind) in &candidates {
+                    let wanted = WaveFormat::new(container, valid, &kind, rate as usize, 2, None);
+                    let mut ac = dev.get_iaudioclient().map_err(|e| e.to_string())?;
+                    let fmt = match ac.is_supported_exclusive_with_quirks(&wanted) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            last_err = e.to_string();
+                            continue;
+                        }
+                    };
+                    let (_def, min) = ac.get_periods().map_err(|e| e.to_string())?;
+                    let period = ac.calculate_aligned_period_near(min.max(30_000), Some(128), &fmt).unwrap_or(min);
+                    match ac.initialize_client(&fmt, period, &Direction::Render, &ShareMode::Exclusive, false) {
+                        Ok(()) => {
+                            client = Some((ac, fmt, kind, valid));
+                            break 'retry;
+                        }
+                        Err(e) => {
+                            // Unaligned buffer: retry with the size the driver proposes.
+                            if let Ok(frames) = ac.get_bufferframecount() {
+                                let aligned = wasapi::calculate_period_100ns(frames as i64, rate as i64);
+                                if let Ok(mut ac2) = dev.get_iaudioclient() {
+                                    if ac2.initialize_client(&fmt, aligned, &Direction::Render, &ShareMode::Exclusive, false).is_ok() {
+                                        client = Some((ac2, fmt, kind, valid));
+                                        break 'retry;
+                                    }
                                 }
                             }
+                            last_err = e.to_string();
                         }
-                        last_err = e.to_string();
                     }
                 }
+                // Only retry when the device appears transiently busy.
+                let busy = last_err.contains("8889000A") || last_err.to_ascii_lowercase().contains("in use");
+                if !busy || attempt == 4 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(75));
             }
             let (ac, fmt, kind, valid) = client.ok_or_else(|| format!("exclusive mode refused: {last_err}"))?;
             let block = fmt.get_blockalign() as usize;
@@ -406,7 +418,13 @@ pub fn open_exclusive(device: Option<&str>, rate: u32, source_bits: u32, shared:
                     render.write_to_device(frames, &bytes, None).map_err(|e| e.to_string())?;
                 }
                 if event.wait_for_event(1000).is_err() {
+                    if stop2.load(Ordering::Relaxed) {
+                        break;
+                    }
                     return Err("exclusive output stalled".into());
+                }
+                if stop2.load(Ordering::Relaxed) {
+                    break;
                 }
             }
             let _ = ac.stop_stream();

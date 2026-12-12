@@ -118,6 +118,8 @@ fn settings_json(settings: &Settings) -> Result<Vec<u8>> {
     s.lastfm_session = None;
     s.lastfm_protected_session = None;
     s.user_email = None;
+    s.ytmusic_signed_in = false;
+    s.ytmusic_account = None;
     Ok(serde_json::to_vec_pretty(&s)?)
 }
 
@@ -137,6 +139,7 @@ mod tests {
             album_id: 9,
             cover: None,
             dur: 240,
+            ..Default::default()
         }
     }
 

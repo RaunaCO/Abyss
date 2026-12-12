@@ -261,6 +261,7 @@ mod tests {
             album_id: 2,
             cover: None,
             dur,
+            ..Default::default()
         }
     }
 

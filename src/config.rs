@@ -172,6 +172,27 @@ pub struct Settings {
     /// OAuth client used for the device login. Can be replaced in settings.json.
     pub client_id: String,
     pub client_secret: String,
+
+    /// YouTube Music optional source (off by default: zero cost until enabled).
+    pub ytmusic_enabled: bool,
+    /// Keep the hidden YouTube Music WebView2 host suspended in low-memory mode instead of
+    /// destroying it after idle (default off; uses ~150-400 MB RAM while suspended for instant resume).
+    pub ytmusic_keep_ready: bool,
+    /// Which source leads when the same artist, album or song is in several: "tidal", "ytmusic" or "local".
+    pub source_priority: String,
+    /// Cached hint that the user connected a YouTube Music account in WebView2.
+    pub ytmusic_signed_in: bool,
+    /// Stable per-account/session cache scope key (never derived from mutable display name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ytmusic_account_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ytmusic_account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ytmusic_picture: Option<String>,
+    /// Unified Library source filter: "" / "all", "tidal", "local", or "ytmusic".
+    pub lib_source_filter: String,
+    /// Record listening history locally for Replay statistics (Settings > Privacy).
+    pub record_history: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -247,6 +268,15 @@ impl Default for Settings {
             // Replaced by whichever client the user signed in with.
             client_id: DEVICE_CLIENT_ID.into(),
             client_secret: DEVICE_CLIENT_SECRET.into(),
+            ytmusic_enabled: false,
+            ytmusic_keep_ready: false,
+            source_priority: "tidal".into(),
+            ytmusic_signed_in: false,
+            ytmusic_account_key: None,
+            ytmusic_account: None,
+            ytmusic_picture: None,
+            lib_source_filter: String::new(),
+            record_history: true,
         }
     }
 }
@@ -796,5 +826,28 @@ mod settings_tests {
         assert_eq!(back.output_device.as_deref(), Some("Speakers (Héadphones)"));
         assert_eq!(back.user_id, Some(42));
         assert!(back.username.is_none() && back.user_email.is_none());
+    }
+
+    #[test]
+    fn ytmusic_settings_default_off_and_round_trip() {
+        let legacy: Settings = serde_json::from_str(r#"{"volume":0.5,"preferred_service":"tidal"}"#).unwrap();
+        assert!(!legacy.ytmusic_enabled);
+        assert!(!legacy.ytmusic_signed_in);
+        assert!(legacy.ytmusic_account.is_none());
+        assert!(legacy.lib_source_filter.is_empty());
+
+        let configured = Settings {
+            ytmusic_enabled: true,
+            ytmusic_signed_in: true,
+            ytmusic_account: Some("test-user".into()),
+            lib_source_filter: "ytmusic".into(),
+            ..Default::default()
+        };
+        let json = String::from_utf8(configured.to_disk_json().unwrap()).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(back.ytmusic_enabled);
+        assert!(back.ytmusic_signed_in);
+        assert_eq!(back.ytmusic_account.as_deref(), Some("test-user"));
+        assert_eq!(back.lib_source_filter, "ytmusic");
     }
 }

@@ -185,8 +185,19 @@ pub fn view(app: &App, open: bool) -> Element<'_, Message> {
     let width = if open { theme::SIDEBAR_W.min((app.viewport.width * 0.40).max(RAIL_W)) } else { RAIL_W };
     let lab = Lab(open.then_some(app.sidebar_reveal));
     let lib = super::library::lib_section(&app.page).is_some();
-    let new_pl =
-        small_icon_button(Icon::Plus, crate::i18n::t("playlist.create"), lab, Message::OpenDialog(Dialog::NewPlaylist { add: Vec::new() }));
+    let target = if app.signed_in {
+        super::PlaylistTarget::Provider(crate::tidal::Source::Tidal)
+    } else if app.providers.capabilities_for(crate::tidal::Source::YtMusic, &app.settings.lock()).playlists_crud {
+        super::PlaylistTarget::Provider(crate::tidal::Source::YtMusic)
+    } else {
+        super::PlaylistTarget::Mixed
+    };
+    let new_pl = small_icon_button(
+        Icon::Plus,
+        crate::i18n::t("playlist.create"),
+        lab,
+        Message::OpenDialog(Dialog::NewPlaylist { add: Vec::new(), target }),
+    );
     let mut middle = column![
         section(crate::i18n::t("navigation"), open, lab, None),
         nav_item(Icon::Home, crate::i18n::t("home"), app.page == Page::Home, open, lab, Message::Navigate(Page::Home)),
@@ -206,6 +217,17 @@ pub fn view(app: &App, open: bool) -> Element<'_, Message> {
         ),
     ]
     .spacing(3);
+    for mp in app.mixed_playlists.iter().take(30) {
+        let p = mp.to_playlist();
+        let active = app.page == Page::Playlist(p.uuid.clone());
+        let art = container(cover(p.cover(160), 34.0, false)).width(ICON_BOX).center_x(ICON_BOX).into();
+        let name = open
+            .then(|| line(p.title.clone(), 13.0, theme::text_secondary()).live(move |_| alpha(row_color(super::wash::phase()), lab.get())));
+        let b = nav_row(art, name, 46.0, 10.0, active, false, Message::Navigate(Page::Playlist(p.uuid.clone())));
+        let b: Element<'_, Message> = mouse_area(b).on_right_press(Message::OpenMenu(super::MenuTarget::Playlist(p))).into();
+        let el: Element<'_, Message> = if open { b } else { widgets::tip(b, &mp.title) };
+        middle = middle.push(container(el).padding([0.0, ROW_MX]));
+    }
     if let Some(list) = app.my_playlists.ready() {
         for p in list.iter().take(60) {
             let active = app.page == Page::Playlist(p.uuid.clone());
@@ -214,6 +236,20 @@ pub fn view(app: &App, open: bool) -> Element<'_, Message> {
                 line(p.title.clone(), 13.0, theme::text_secondary()).live(move |_| alpha(row_color(super::wash::phase()), lab.get()))
             });
             let b = nav_row(art, name, 46.0, 10.0, active, false, Message::Navigate(Page::Playlist(p.uuid.clone())));
+            let b: Element<'_, Message> = mouse_area(b).on_right_press(Message::OpenMenu(super::MenuTarget::Playlist(p.clone()))).into();
+            let el: Element<'_, Message> = if open { b } else { widgets::tip(b, &p.title) };
+            middle = middle.push(container(el).padding([0.0, ROW_MX]));
+        }
+    }
+    if let Some(list) = app.yt_playlists.ready() {
+        for p in list.iter().take(60) {
+            let active = app.page == Page::Playlist(p.uuid.clone());
+            let art = container(cover(p.cover(160), 34.0, false)).width(ICON_BOX).center_x(ICON_BOX).into();
+            let name = open.then(|| {
+                line(p.title.clone(), 13.0, theme::text_secondary()).live(move |_| alpha(row_color(super::wash::phase()), lab.get()))
+            });
+            let b = nav_row(art, name, 46.0, 10.0, active, false, Message::Navigate(Page::Playlist(p.uuid.clone())));
+            let b: Element<'_, Message> = mouse_area(b).on_right_press(Message::OpenMenu(super::MenuTarget::Playlist(p.clone()))).into();
             let el: Element<'_, Message> = if open { b } else { widgets::tip(b, &p.title) };
             middle = middle.push(container(el).padding([0.0, ROW_MX]));
         }
@@ -225,14 +261,29 @@ pub fn view(app: &App, open: bool) -> Element<'_, Message> {
             .style(super::pages::scroll_style),
     );
 
-    let (name, email, uid, picture) = {
-        let s = app.settings.lock();
-        (s.username.clone(), s.user_email.clone(), s.user_id, s.user_picture.clone())
+    let s = app.settings.lock().clone();
+    let infos = app.providers.account_infos(&s);
+    let connected_remote: Vec<_> = infos.iter().filter(|i| i.source != crate::tidal::Source::Local && i.signed_in).collect();
+    let (avatar_url, line1, line2, single_sign_out) = match connected_remote.as_slice() {
+        [only] => {
+            let name = only.account_name.clone().unwrap_or_else(|| only.display_name.to_string());
+            let sub = only.account_subtitle.clone().filter(|sub| sub != &name).unwrap_or_else(|| only.display_name.to_string());
+            let sign_out_msg = match only.source {
+                crate::tidal::Source::Tidal => Some(Message::OpenDialog(Dialog::SignOut)),
+                crate::tidal::Source::YtMusic => Some(Message::YtSignOut),
+                crate::tidal::Source::Local => None,
+            };
+            (only.avatar_url.clone(), name, sub, sign_out_msg)
+        }
+        many if many.len() > 1 => {
+            let lead = many.iter().find(|i| i.id == s.source_priority.as_str()).copied().unwrap_or(many[0]);
+            let name = lead.account_name.clone().unwrap_or_else(|| crate::i18n::t("accounts.tab").to_string());
+            let sub = many.iter().map(|i| i.display_name).collect::<Vec<_>>().join(" \u{b7} ");
+            (lead.avatar_url.clone(), name, sub, None)
+        }
+        _ => (None, crate::i18n::t("local_files").to_string(), widgets::tracks_count_text(app.local_tracks.len()), None),
     };
-    let avatar = cover(picture.map(|id| crate::tidal::image_url(&id, 80)), 36.0, true);
-    let line1 = name.clone().unwrap_or_else(|| crate::i18n::text("account.service", &[crate::i18n::t("tidal").to_string()]));
-    let line2 =
-        email.filter(|e| Some(e) != name.as_ref()).or_else(|| uid.map(|id| crate::i18n::text("id", &[id.to_string()]))).unwrap_or_default();
+    let avatar = cover(avatar_url, 36.0, true);
     let pad_l = INNER_RAIL / 2.0 - ROW_MX - 18.0 - 1.0;
     let mut account = row![avatar].spacing(12).align_y(Alignment::Center);
     if open {
@@ -240,13 +291,17 @@ pub fn view(app: &App, open: bool) -> Element<'_, Message> {
         if !line2.is_empty() {
             names = names.push(line(line2, widgets::scale::TYPE_CAPTION, theme::text_secondary()).live(move |c| alpha(c, lab.get())));
         }
-        account = account.push(container(names).width(Length::Fill).clip(true)).push(
-            row![
-                small_icon_button(Icon::Settings, crate::i18n::t("settings"), lab, Message::Navigate(Page::Settings)),
-                small_icon_button(Icon::SignOut, crate::i18n::t("sign_out"), lab, Message::OpenDialog(Dialog::SignOut)),
-            ]
-            .spacing(2),
-        );
+        let mut btns = row![small_icon_button(
+            Icon::Settings,
+            crate::i18n::t("accounts.tab"),
+            lab,
+            Message::OpenSettingsTab(super::settings::ACCOUNT_TAB),
+        )]
+        .spacing(2);
+        if let Some(sign_out_msg) = single_sign_out {
+            btns = btns.push(small_icon_button(Icon::SignOut, crate::i18n::t("sign_out"), lab, sign_out_msg));
+        }
+        account = account.push(container(names).width(Length::Fill).clip(true)).push(btns);
     }
     let account = container(
         container(account).width(Length::Fill).padding(Padding { top: 7.0, bottom: 7.0, left: pad_l, right: 6.0 }).clip(true).style(|_| {

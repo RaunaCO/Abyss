@@ -342,6 +342,7 @@ fn panel_shots() {
                 album_id: 300 + k % 4,
                 cover: t.cover(320),
                 dur: 200,
+                ..Default::default()
             }
         })
         .collect();

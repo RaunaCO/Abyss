@@ -59,6 +59,10 @@ pub enum Cmd {
     Resume,
     Seek(f64),
     Stop,
+    /// Stop playback and close the audio output stream (releasing WASAPI exclusive mode).
+    ReleaseOutput {
+        ack: Option<Sender<()>>,
+    },
     Volume(f32),
     Output(OutputPrefs),
 }
@@ -209,7 +213,7 @@ impl Player {
 }
 
 /// Perceptual volume curve (TIDAL's slider feels roughly cubic).
-fn gain_for(volume: f32) -> f32 {
+pub fn gain_for(volume: f32) -> f32 {
     let v = volume.clamp(0.0, 1.0);
     v * v * v
 }
@@ -564,6 +568,17 @@ impl Engine {
                 self.stop_all();
                 self.next = None;
             }
+            Cmd::ReleaseOutput { ack } => {
+                self.cur = None;
+                self.next = None;
+                self.paused = false;
+                self.out_shared.paused.store(false, Ordering::Relaxed);
+                self.close_output();
+                self.reset_timeline();
+                if let Some(tx) = ack {
+                    let _ = tx.send(());
+                }
+            }
             Cmd::Volume(v) => {
                 self.volume = v;
                 self.out_shared.set_gain(gain_for(v));
@@ -685,6 +700,10 @@ impl Engine {
             }
         }
         self.out = None;
+        self.out_shared.failed.store(false, Ordering::Relaxed);
+        for p in &self.out_shared.peak {
+            p.store(0, Ordering::Relaxed);
+        }
     }
 
     fn ensure_output(&mut self, rate: u32, bits: u32) -> OutState {
@@ -944,5 +963,20 @@ mod replay_gain_tests {
         assert!((normalisation(Some(-6.0), None) - 0.501).abs() < 0.001);
         // +6 dB would be about 2.0, but a 0.8 peak only allows 1.25.
         assert!((normalisation(Some(6.0), Some(0.8)) - 1.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn release_output_acknowledges_and_clears_snapshot() {
+        let prefs = OutputPrefs { device: None, exclusive: false, force_volume: false, normalize: false };
+        let (player, _ev) = Player::new(Client::new(), 0.8, prefs);
+        let (tx, rx) = std::sync::mpsc::channel();
+        player.send(Cmd::ReleaseOutput { ack: Some(tx) });
+        rx.recv_timeout(Duration::from_secs(2)).expect("ReleaseOutput should ack promptly");
+        let snap = player.snapshot();
+        assert!(snap.key.is_none());
+        assert!(snap.output.is_empty());
+        assert_eq!(snap.output_rate, 0);
+        #[cfg(feature = "ui-iced")]
+        assert!(!snap.output_exclusive);
     }
 }

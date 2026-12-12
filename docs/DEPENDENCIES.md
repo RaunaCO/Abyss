@@ -3,7 +3,8 @@
 Abyss's own code is MIT ([LICENSE](../LICENSE)). The table lists the direct
 dependencies. The summary below covers the normal dependencies of the Iced
 binary for `x86_64-pc-windows-msvc`, from `cargo tree` and `cargo metadata`,
-2026-11-22 (436 crates).
+2026-11-22 (436 crates). The YouTube Music crates were added later
+(2026-12) and are listed in the table below but not in that count.
 
 ## Direct dependencies
 
@@ -24,6 +25,7 @@ binary for `x86_64-pc-windows-msvc`, from `cargo tree` and `cargo metadata`,
 | `cpal` | Shared-mode audio output | Apache-2.0 |
 | `wasapi` (Windows) | Exclusive-mode output | MIT |
 | `windows-sys` (Windows) | DPAPI | MIT OR Apache-2.0 |
+| `webview2-com` 0.33, `windows` 0.58, `windows-core` 0.58 (Windows) | YouTube Music host (WebView2) | MIT; MIT OR Apache-2.0 |
 | `rtrb` | Lock-free ring buffer | MIT OR Apache-2.0 |
 | `image` (jpeg, png) | Artwork decoding / resampling | MIT OR Apache-2.0 |
 | `souvlaki` | Windows media controls (SMTC) | MIT |

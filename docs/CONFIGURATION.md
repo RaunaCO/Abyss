@@ -10,12 +10,14 @@
 | `%APPDATA%\abyss\history.json`, `ratings.json` | Legacy files, imported once per database and kept as they were |
 | `%APPDATA%\abyss\crash.log` | Last panic, if any |
 | `%APPDATA%\abyss\queue.json` | The play queue, the track and position, restored paused at the next start |
+| `%APPDATA%\abyss\mixed-playlists.json` | Abyss-owned mixed playlists (TIDAL, local, and YouTube Music tracks with per-track source) |
 | `%APPDATA%\abyss\settings.broken-<time>.json` | A `settings.json` that could not be read, kept aside before starting with defaults |
 | `%APPDATA%\abyss\local-library.json`, `local-folders.json` | Imported music metadata and watched folders |
 | `%APPDATA%\abyss\local-originals\` | One-time originals for restoring edited tags, including full audio copies |
 | `%APPDATA%\abyss\local-covers\` | Extracted and edited covers keyed by content |
 | `%APPDATA%\abyss\lyrics-missing.json` | Bounded 15-minute cache of unsuccessful lyric lookups |
 | `%LOCALAPPDATA%\abyss\images\` | Artwork cache (trimmed to ~512 MB at start-up, oldest first) |
+| `%LOCALAPPDATA%\abyss\ytm-webview\` | Optional WebView2 profile folder for YouTube Music (created only if used; deleted by "Clear data") |
 
 On first start, Abyss copies the complete `%APPDATA%\tide` tree to
 `%APPDATA%\abyss`, including backups, local artwork, encrypted settings and
@@ -72,9 +74,35 @@ before the import.
 | `light_theme` | `false` | Light interface theme (Ajustes → Pantalla → Tema). Now Playing keeps its dark look over the artwork. |
 | `lib_last` | `"tracks"` | Library category shown when Library is opened (`tracks`, `albums`, `artists`) |
 | `lib_grid` | `{}` | List (`false`) or grid (`true`) per Library category; albums and artists default to grid, tracks to list |
+| `lib_source_filter` | `""` | Unified Library source filter (`""` = All, `"tidal"`, `"local"`, `"ytmusic"`) |
+| `ytmusic_enabled` | `false` | Optional YouTube Music source enabled (off by default; zero cost when disabled) |
+| `ytmusic_keep_ready` | `false` | Keep the hidden YouTube Music WebView2 host suspended in low-memory mode after idle instead of destroying it (~150–400 MB RAM while suspended, ~0 % CPU, faster next play) |
+| `record_history` | `true` | Record local Replay listening statistics (Settings → Privacy) |
+| `ytmusic_signed_in` | `false` | Whether the YouTube Music WebView2 profile has an active signed-in session |
+| `ytmusic_account` | `null` | Optional display label for the connected YouTube Music account (cleared on sign-out) |
+| `ytmusic_picture` | `null` | Cached avatar URL for the connected YouTube Music account (cleared on sign-out) |
 | `user_email` | - | Account e-mail as TIDAL reports it, shown in the sidebar's account panel (removed on sign-out) |
 | `accent` | `3407854` (`0x33FFEE`) | Accent colour as a 0xRRGGBB number (Ajustes → Pantalla → Color de acento). Abyss's own colour, independent of Windows; the light theme darkens it as needed for contrast. |
 | `client_id`, `client_secret` | TV client | OAuth client of the session. See [LEGAL.md](LEGAL.md). |
+
+## Settings × Source audit
+
+Every setting takes effect immediately without restarting Abyss. Settings that operate inside Abyss's native audio engine cannot alter audio played inside YouTube Music's WebView2 process; this is stated directly in their UI help text.
+
+| Setting | TIDAL | Local files | YouTube Music (WebView2) | Immediate? |
+| --- | --- | --- | --- | --- |
+| **Audio quality** (`Low / High / Max`) | Selects stream tier (AAC 320 / 16-bit FLAC / Hi-Res FLAC) and restarts current track at same position | N/A — plays native file format directly | N/A — WebView2 streams YouTube Music's adaptive format | Yes |
+| **Output device** (`output_device`) | Routes Abyss engine to chosen WASAPI/cpal device | Routes Abyss engine to chosen WASAPI/cpal device | N/A — plays through Windows' default shared output | Yes |
+| **Exclusive mode (WASAPI)** (`exclusive_mode`) | Bit-perfect exclusive output; auto-released when switching to YT Music | Bit-perfect exclusive output; auto-released when switching to YT Music | N/A — WebView2 requires shared audio | Yes |
+| **Force volume** (`force_volume`) | Fixed 100 % bit-perfect output in exclusive mode | Fixed 100 % bit-perfect output in exclusive mode | N/A — WebView2 uses software volume control | Yes |
+| **Volume normalisation** (`normalize`) | Applies TIDAL ReplayGain track gain | Applies file ReplayGain tags when present | Applies WebView2 loudness attenuation curve | Yes |
+| **Equaliser** (`eq_enabled`, filters, preamp, trim) | Applied in Abyss DSP chain (lock-free swap) | Applied in Abyss DSP chain (lock-free swap) | N/A — audio bypasses Abyss DSP inside WebView2 | Yes |
+| **Gapless playback** | Native pre-buffered gapless transitions (`Cmd::QueueNext`) | Native pre-buffered gapless transitions (`Cmd::QueueNext`) | Not gapless — WebView2 loads next video via JS bridge | Always on |
+| **Star ratings** (`show_ratings`) | Stored in `listening.sqlite3`, synced across merged sources | Stored in `listening.sqlite3`, synced across merged sources | Stored in `listening.sqlite3`, synced across merged sources | Yes |
+| **Lyrics** (`external_lyrics`, `lyrics_romanize`) | TIDAL lyrics + optional LRCLIB / NetEase / lyrics.ovh | Embedded lyrics + optional LRCLIB / NetEase / lyrics.ovh | Optional LRCLIB / NetEase / lyrics.ovh (clears cache on toggle) | Yes |
+| **Discord Rich Presence** (`discord`, `discord_client_id`) | Supported | Supported | Supported | Yes |
+| **Last.fm scrobbling** (`lastfm_enabled`) | Supported | Supported | Supported | Yes |
+| **Media keys / SMTC** | Supported (play, pause, seek, next, previous) | Supported (play, pause, seek, next, previous) | Supported (play, pause, seek, next, previous) | Always on |
 
 ### Portable mode
 

@@ -133,7 +133,8 @@ impl App {
             self.notify_toast(crate::i18n::t("this_track_is_unavailable_for_playback"));
             return Task::none();
         };
-        let tracks: Vec<Track> = tracks.into_iter().filter(|t| t.streamable).collect();
+        let mut tracks: Vec<Track> = tracks.into_iter().filter(|t| t.streamable).collect();
+        self.apply_overrides_to_tracks(&mut tracks);
         log::info!("play_tracks: «{}» (queue position {start} of {})", tracks[start].title, tracks.len());
         self.autoplay_jump = false;
         self.queue = tracks.into_iter().map(|track| QItem { uid: 0, track }).collect();
@@ -176,41 +177,89 @@ impl App {
         self.reset_lyric_follow();
         self.next_info = None;
         self.snap.position = start;
+        self.snap.duration = 0.0;
         self.snap_at = Instant::now();
         let mut tasks = Vec::new();
-        if let Some(path) = item.track.local_path.clone() {
-            self.snap.paused = paused;
-            self.snap.buffering = true;
-            self.player.send(Cmd::Play { key, source: audio::Source::Local(path), start, paused });
-            if self.wants_lyrics() {
-                tasks.push(self.load_lyrics(item.track.id));
-            }
-            return Task::batch(tasks);
-        }
-        crate::recents::record(&mut self.recents, &item.track);
-        let quality = self.settings.lock().quality;
-        let id = item.track.id;
-        tasks.push(self.fetch(
-            move |t| t.stream(id, quality),
-            move |app, r| {
-                let Some(now) = app.now.as_mut().filter(|n| n.key == key) else { return Task::none() };
-                match r {
-                    Ok(info) => {
-                        now.info = Some(info.clone());
-                        app.player.send(Cmd::Play { key, source: audio::Source::Stream(info), start, paused });
-                        Task::none()
-                    }
-                    Err(e) => {
-                        app.notify_toast(crate::i18n::text("could_not_play", &[item.track.title.to_string(), format!("{e:#}")]));
-                        app.skip_after_error(key)
-                    }
+        let plan = self.providers.playback_plan(&item.track);
+        match plan {
+            Some(crate::providers::PlaybackPlan::ExternalYt { video_id }) => {
+                if !self.providers.for_track(&item.track).is_enabled(&self.settings.lock()) {
+                    self.notify_toast(crate::i18n::t("ytmusic.disabled"));
+                    return self.skip_after_error(key);
                 }
-            },
-        ));
-        if self.wants_lyrics() {
-            tasks.push(self.load_lyrics(id));
+                self.snap.key = Some(key);
+                self.snap.paused = paused;
+                self.snap.buffering = !paused;
+                crate::recents::record(&mut self.recents, &item.track);
+                // Release WASAPI exclusive before WebView2 opens shared-mode audio.
+                let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+                self.player.send(Cmd::ReleaseOutput { ack: Some(ack_tx) });
+                tasks.push(Task::perform(
+                    super::blocking(move || {
+                        let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+                    }),
+                    move |()| {
+                        Message::Done(super::Callback::new(move |app: &mut App| {
+                            if !app.now.as_ref().is_some_and(|n| n.key == key) {
+                                return Task::none();
+                            }
+                            app.ytmusic.set_normalize(app.settings.lock().normalize);
+                            if let Err(e) = app.ytmusic.play_track(key, video_id, start, paused, app.volume, app.muted) {
+                                app.notify_toast(crate::i18n::text("could_not_play", &[item.track.title.clone(), format!("{e:#}")]));
+                                return app.skip_after_error(key);
+                            }
+                            Task::none()
+                        }))
+                    },
+                ));
+                if self.wants_lyrics() {
+                    tasks.push(self.load_lyrics(item.track.id));
+                }
+                Task::batch(tasks)
+            }
+            Some(crate::providers::PlaybackPlan::Engine(source)) => {
+                // Returning to Abyss's own engine: stop WebView2 so exclusive mode can re-acquire cleanly.
+                if self.ytmusic.is_running() {
+                    self.ytmusic.stop();
+                }
+                self.snap.paused = paused;
+                self.snap.buffering = true;
+                self.player.send(Cmd::Play { key, source, start, paused });
+                if self.wants_lyrics() {
+                    tasks.push(self.load_lyrics(item.track.id));
+                }
+                Task::batch(tasks)
+            }
+            Some(crate::providers::PlaybackPlan::ResolveStream { track_id: id }) => {
+                if self.ytmusic.is_running() {
+                    self.ytmusic.stop();
+                }
+                crate::recents::record(&mut self.recents, &item.track);
+                let quality = self.settings.lock().quality;
+                tasks.push(self.fetch(
+                    move |t| t.stream(id, quality),
+                    move |app, r| {
+                        let Some(now) = app.now.as_mut().filter(|n| n.key == key) else { return Task::none() };
+                        match r {
+                            Ok(info) => {
+                                now.info = Some(info.clone());
+                                app.player.send(Cmd::Play { key, source: audio::Source::Stream(info), start, paused });
+                                Task::none()
+                            }
+                            Err(e) => {
+                                app.notify_toast(crate::i18n::text("could_not_play", &[item.track.title.to_string(), format!("{e:#}")]));
+                                app.skip_after_error(key)
+                            }
+                        }
+                    },
+                ));
+                if self.wants_lyrics() {
+                    tasks.push(self.load_lyrics(id));
+                }
+                Task::batch(tasks)
+            }
+            None => self.skip_after_error(key),
         }
-        Task::batch(tasks)
     }
 
     fn skip_after_error(&mut self, key: u64) -> Task<Message> {
@@ -225,6 +274,7 @@ impl App {
             self.play_failures = 0;
             self.ended = true;
             self.player.send(Cmd::Stop);
+            self.ytmusic.stop();
             self.notify_toast_for(crate::i18n::text("playback.stopped_after_errors", &[MAX_PLAY_FAILURES.to_string()]), 10);
             return Task::none();
         }
@@ -233,6 +283,7 @@ impl App {
         } else {
             self.ended = true;
             self.player.send(Cmd::Stop);
+            self.ytmusic.stop();
             Task::none()
         }
     }
@@ -249,10 +300,22 @@ impl App {
     /// Resolve and hand the next track to the engine for gapless playback.
     fn queue_next(&mut self) -> Task<Message> {
         let Some(now) = &self.now else { return Task::none() };
+        let now_caps = self.providers.capabilities_for(now.track.effective_source(), &self.settings.lock());
         let Some(idx) = self.next_index(now.index) else {
-            return self.autoplay_more();
+            return if now_caps.radio { self.autoplay_more() } else { Task::none() };
         };
         let Some(item) = self.queue.get(idx).cloned() else { return Task::none() };
+        let next_plan = self.providers.playback_plan(&item.track);
+        if let Some(crate::providers::PlaybackPlan::ExternalYt { .. }) = next_plan {
+            if self.providers.for_track(&item.track).is_enabled(&self.settings.lock()) && !now_caps.external_player {
+                // Warm up WebView2 ahead of an upcoming TIDAL/local -> YT transition.
+                self.ytmusic.warm_up();
+            }
+            return Task::none();
+        }
+        if now_caps.external_player {
+            return Task::none();
+        }
         let mut index = now.index;
         for _ in 0..2 {
             let Some(next) = self.next_index(index).filter(|&next| next != index) else { break };
@@ -269,27 +332,35 @@ impl App {
         let key = self.next_key;
         self.queued_next = Some((key, idx));
         self.next_info = None;
-        if let Some(path) = item.track.local_path {
-            self.player.send(Cmd::Queue { key, source: audio::Source::Local(path) });
-            return Task::none();
-        }
-        let quality = self.settings.lock().quality;
-        self.fetch(
-            move |t| t.stream(item.track.id, quality),
-            move |app, r| {
-                if app.queued_next.map(|q| q.0) != Some(key) {
-                    return Task::none();
-                }
-                match r {
-                    Ok(info) => {
-                        app.next_info = Some((key, info.clone()));
-                        app.player.send(Cmd::Queue { key, source: audio::Source::Stream(info) });
-                    }
-                    Err(_) => app.queued_next = None,
-                }
+        match next_plan {
+            Some(crate::providers::PlaybackPlan::Engine(source)) => {
+                self.player.send(Cmd::Queue { key, source });
                 Task::none()
-            },
-        )
+            }
+            Some(crate::providers::PlaybackPlan::ResolveStream { track_id }) => {
+                let quality = self.settings.lock().quality;
+                self.fetch(
+                    move |t| t.stream(track_id, quality),
+                    move |app, r| {
+                        if app.queued_next.map(|q| q.0) != Some(key) {
+                            return Task::none();
+                        }
+                        match r {
+                            Ok(info) => {
+                                app.next_info = Some((key, info.clone()));
+                                app.player.send(Cmd::Queue { key, source: audio::Source::Stream(info) });
+                            }
+                            Err(_) => app.queued_next = None,
+                        }
+                        Task::none()
+                    },
+                )
+            }
+            _ => {
+                self.queued_next = None;
+                Task::none()
+            }
+        }
     }
 
     /// The queue changed around the current track: re-queue the next one.
@@ -304,7 +375,7 @@ impl App {
         if self.autoplay_loading || !self.settings.lock().autoplay || self.repeat != Repeat::Off {
             return Task::none();
         }
-        let Some(seed) = self.queue.last().filter(|q| q.track.local_path.is_none()) else { return Task::none() };
+        let Some(seed) = self.queue.last().filter(|q| q.track.is_tidal()) else { return Task::none() };
         let seed_uid = seed.uid;
         let id = seed.track.id;
         self.autoplay_loading = true;
@@ -350,7 +421,7 @@ impl App {
         };
         match next {
             Some(n) => self.play_index(n, 0.0, false),
-            None if now.track.local_path.is_none() => {
+            None if now.track.is_tidal() => {
                 // The user asked for the next track: jump as soon as autoplay has one.
                 self.autoplay_jump = true;
                 self.autoplay_more()
@@ -384,11 +455,19 @@ impl App {
             return Task::none();
         }
         if self.snap.paused {
-            self.player.send(Cmd::Resume);
+            if self.now.as_ref().is_some_and(|n| n.track.is_yt()) {
+                self.ytmusic.resume();
+            } else {
+                self.player.send(Cmd::Resume);
+            }
         } else {
             // Freeze the shown position where the music stops.
             self.snap.position = self.display_position();
-            self.player.send(Cmd::Pause);
+            if self.now.as_ref().is_some_and(|n| n.track.is_yt()) {
+                self.ytmusic.pause();
+            } else {
+                self.player.send(Cmd::Pause);
+            }
         }
         self.snap.paused = !self.snap.paused;
         self.snap_at = Instant::now();
@@ -396,7 +475,14 @@ impl App {
     }
 
     pub fn seek(&mut self, secs: f64) -> Task<Message> {
-        self.player.send(Cmd::Seek(secs));
+        if self.now.as_ref().is_some_and(|n| n.track.is_yt()) {
+            if self.ytmusic.snapshot().is_ad {
+                return Task::none();
+            }
+            self.ytmusic.seek(secs);
+        } else {
+            self.player.send(Cmd::Seek(secs));
+        }
         self.snap.position = secs;
         self.snap_at = Instant::now();
         self.seek_hold = Some((secs, Instant::now()));
@@ -407,11 +493,13 @@ impl App {
         self.volume = v.clamp(0.0, 1.0);
         self.muted = false;
         self.player.send(Cmd::Volume(self.volume));
+        self.ytmusic.set_volume(self.volume, false);
     }
 
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         self.player.send(Cmd::Volume(if self.muted { 0.0 } else { self.volume }));
+        self.ytmusic.set_volume(self.volume, self.muted);
     }
 
     pub fn toggle_shuffle(&mut self) -> Task<Message> {
@@ -514,11 +602,14 @@ impl App {
     }
 
     pub fn start_radio(&mut self, track: &Track) -> Task<Message> {
+        let provider = self.providers.for_track(track);
+        if !provider.capabilities(&self.settings.lock()).radio {
+            return Task::none();
+        }
         let first = track.clone();
-        let id = track.id;
-        self.fetch(
-            move |t| t.track_radio(id),
-            move |app, r| match r {
+        let seed = track.clone();
+        Task::perform(super::blocking(move || provider.track_radio(&seed)), move |r| {
+            Message::Done(super::Callback::new(move |app: &mut App| match r {
                 Ok(mut tracks) => {
                     tracks.retain(|t| t.id != first.id);
                     tracks.insert(0, first);
@@ -528,8 +619,8 @@ impl App {
                     app.notify_toast(crate::i18n::text("radio_unavailable", &[format!("{e:#}")]));
                     Task::none()
                 }
-            },
-        )
+            }))
+        })
     }
 
     pub fn set_quality(&mut self, q: Quality) -> Task<Message> {
@@ -540,7 +631,7 @@ impl App {
         }
         self.requeue();
         // Restart the current track at the same position in the new quality.
-        if let Some(now) = self.now.as_ref().filter(|n| n.track.local_path.is_none()) {
+        if let Some(now) = self.now.as_ref().filter(|n| n.track.is_tidal()) {
             let (i, pos, paused, key) = (now.index, self.snap.position, self.snap.paused, now.key);
             let task = self.play_index(i, pos, paused);
             if let Some(now) = &self.now {
@@ -563,6 +654,8 @@ impl App {
         let normalize = self.settings.lock().normalize;
         self.player.send(Cmd::Output(OutputPrefs { device, exclusive, force_volume, normalize }));
         self.player.send(Cmd::Volume(if self.muted { 0.0 } else { self.volume }));
+        self.ytmusic.set_normalize(normalize);
+        self.ytmusic.set_volume(self.volume, self.muted);
     }
 
     pub fn toggle_setting(&mut self, which: &str) -> Task<Message> {
@@ -574,6 +667,8 @@ impl App {
                 "discord" => s.discord = !s.discord,
                 "audio_metadata" => s.audio_metadata = !s.audio_metadata,
                 "show_ratings" => s.show_ratings = !s.show_ratings,
+                "record_history" => s.record_history = !s.record_history,
+                "ytmusic_keep_ready" => s.ytmusic_keep_ready = !s.ytmusic_keep_ready,
                 "lyrics_romanize" => s.lyrics_romanize = !s.lyrics_romanize,
                 "external_lyrics" => s.external_lyrics = !s.external_lyrics,
                 "np_blur" => s.np_blur = !s.np_blur,
@@ -606,6 +701,10 @@ impl App {
                 let on = self.settings.lock().discord;
                 self.discord.set_enabled(on);
             }
+            "ytmusic_keep_ready" => {
+                let on = self.settings.lock().ytmusic_keep_ready;
+                self.ytmusic.set_keep_ready(on);
+            }
             "normalize" | "exclusive_mode" | "force_volume" => {
                 let s = self.settings.lock().clone();
                 self.player.send(Cmd::Output(OutputPrefs {
@@ -615,6 +714,8 @@ impl App {
                     normalize: s.normalize,
                 }));
                 self.player.send(Cmd::Volume(if self.muted { 0.0 } else { self.volume }));
+                self.ytmusic.set_normalize(s.normalize);
+                self.ytmusic.set_volume(self.volume, self.muted);
             }
             _ => {}
         }
@@ -671,7 +772,82 @@ impl App {
             }
         }
 
-        let snap = self.player.snapshot();
+        self.ytmusic.tick_idle();
+        for ev in self.ytmusic.take_events() {
+            match ev {
+                crate::ytmusic::YtEvent::Finished { key } => {
+                    if self.now.as_ref().is_some_and(|now| now.key == key) {
+                        finished = Some(key);
+                    }
+                }
+                crate::ytmusic::YtEvent::Error { key, message } => {
+                    self.notify_toast(message);
+                    if let Some(k) = key {
+                        tasks.push(self.skip_after_error(k));
+                    }
+                }
+                crate::ytmusic::YtEvent::AuthChanged { logged_in, has_sapisid } => {
+                    let connected = logged_in && has_sapisid;
+                    let changed = {
+                        let mut s = self.settings.lock();
+                        if s.ytmusic_signed_in != connected {
+                            s.ytmusic_signed_in = connected;
+                            s.save();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if connected && changed {
+                        {
+                            let mut s = self.settings.lock();
+                            s.ytmusic_account_key = Some(crate::ytmusic::cache::stable_account_key(None, None));
+                            s.ytmusic_account = None;
+                            s.ytmusic_picture = None;
+                            s.save();
+                        }
+                        self.ytmusic.hide_sign_in();
+                        self.notify_toast(crate::i18n::t("ytmusic.connected_toast"));
+                        tasks.push(self.load_yt_library());
+                        tasks.push(self.fetch_yt_account_profile());
+                    } else if !connected && changed {
+                        {
+                            let mut s = self.settings.lock();
+                            s.ytmusic_account_key = None;
+                            s.ytmusic_account = None;
+                            s.ytmusic_picture = None;
+                            s.save();
+                        }
+                        crate::ytmusic::cache::clear();
+                        self.clear_yt_likes();
+                    }
+                }
+                crate::ytmusic::YtEvent::WindowHidden => {}
+            }
+        }
+
+        let is_yt_now = self.now.as_ref().is_some_and(|n| n.track.is_yt());
+        let snap = if is_yt_now { self.ytmusic.snapshot().to_audio_snapshot() } else { self.player.snapshot() };
+        // If a YT track started with missing row duration (0 s), backfill the real player
+        // duration once WebView2 reports it and retry lyrics if they failed with duration 0.
+        if is_yt_now && snap.duration > 0.5 {
+            let mut retry_lyrics_id = None;
+            if let Some(now) = self.now.as_mut() {
+                if now.track.duration == 0 {
+                    now.track.duration = snap.duration.round() as u32;
+                    if matches!(self.lyrics.get(&now.track.id), Some(Load::Failed(_))) {
+                        retry_lyrics_id = Some(now.track.id);
+                    }
+                }
+            }
+            if let Some(id) = retry_lyrics_id {
+                self.lyrics.remove(&id);
+                self.lyrics_docs.remove(&id);
+                if self.wants_lyrics() {
+                    tasks.push(self.load_lyrics(id));
+                }
+            }
+        }
         // A track is really playing: the failure streak is over.
         if self.play_failures > 0 && !snap.paused && !snap.buffering && snap.position > 1.0 && snap.key == self.now.as_ref().map(|n| n.key)
         {
@@ -714,6 +890,9 @@ impl App {
                 tasks.push(self.play_index(index, 0.0, sleep_now));
             } else {
                 self.ended = true;
+                if is_yt_now {
+                    self.ytmusic.stop();
+                }
             }
         }
         tasks.push(self.sleep_check());
@@ -752,18 +931,19 @@ impl App {
             self.snap = snap;
             self.snap.position = pos;
         }
-        // Listening history: only seconds actually heard count.
+        // Listening history: only seconds actually heard count (across all sources when enabled).
         {
             let dt = self.history_tick.elapsed().as_secs_f32();
             self.history_tick = Instant::now();
-            let track = self.now.as_ref().filter(|n| !self.ended && n.track.local_path.is_none());
+            let record_on = self.settings.lock().record_history;
+            let track = self.now.as_ref().filter(|_| !self.ended && record_on);
             let audible = track.is_some_and(|n| Some(n.key) == self.snap.key) && !self.snap.paused && !self.snap.buffering;
-            if let Some(batch) = self.recorder.tick(&mut self.history, track.map(|n| (n.key, &n.track)), audible, dt) {
+            if let Some((batch, batch_gen)) = self.recorder.tick(&mut self.history, track.map(|n| (n.key, &n.track)), audible, dt) {
                 tasks.push(Task::perform(
-                    super::blocking(move || crate::history::save_batch(&batch).map_err(|e| format!("{e:#}"))),
-                    |result| {
+                    super::blocking(move || crate::history::save_batch_gen(&batch, batch_gen).map_err(|e| format!("{e:#}"))),
+                    move |result| {
                         Message::Done(super::Callback::new(move |app: &mut App| {
-                            if app.recorder.saved(result.is_ok()) {
+                            if app.recorder.saved(result.is_ok(), batch_gen) {
                                 if let Err(error) = result {
                                     log::warn!("No se pudo guardar Replay: {error}");
                                     app.notify_toast(crate::i18n::t("replay.save_retry"));
@@ -920,11 +1100,47 @@ impl App {
     // ---------------------------------------------------------- favourites
 
     pub fn toggle_favorite(&mut self, track: &Track) -> Task<Message> {
-        if track.local_path.is_some() {
+        let provider = self.providers.for_track(track);
+        let caps = provider.capabilities(&self.settings.lock());
+        if !caps.like_track {
             return Task::none();
         }
         let id = track.id;
         let fav = !self.fav_ids.contains(&id);
+        let track_owned = track.clone();
+        if track.is_yt() {
+            if fav {
+                self.heart_pop = Some((id, Instant::now()));
+                if let Load::Ready(list) = &mut self.yt_tracks {
+                    if !list.iter().any(|t| t.id == id) {
+                        list.insert(0, track.clone());
+                    }
+                }
+            }
+            super::library::apply_yt_like_toggle(&mut self.fav_ids, &mut self.yt_like_ids, id, fav);
+            self.invalidate_yt_cache("library", "all");
+            self.rebuild_library();
+            return Task::perform(super::blocking(move || provider.set_favorite_track(&track_owned, fav)), move |r| {
+                Message::Done(super::Callback::new(move |app: &mut App| {
+                    match r {
+                        Err(e) => {
+                            // Roll back optimistic heart if YT Music rejected the request.
+                            super::library::apply_yt_like_toggle(&mut app.fav_ids, &mut app.yt_like_ids, id, !fav);
+                            app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")]));
+                        }
+                        Ok(()) => {
+                            app.invalidate_yt_cache("library", "all");
+                            app.notify_toast(if fav {
+                                crate::i18n::t("added_to_my_collection")
+                            } else {
+                                crate::i18n::t("removed_from_my_collection")
+                            });
+                        }
+                    }
+                    Task::none()
+                }))
+            });
+        }
         if fav {
             self.heart_pop = Some((id, Instant::now()));
             self.fav_ids.insert(id);
@@ -940,9 +1156,8 @@ impl App {
             }
         }
         self.rebuild_library();
-        self.fetch(
-            move |t| t.set_favorite_track(id, fav),
-            move |app, r| {
+        Task::perform(super::blocking(move || provider.set_favorite_track(&track_owned, fav)), move |r| {
+            Message::Done(super::Callback::new(move |app: &mut App| {
                 match r {
                     Err(e) => app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")])),
                     Ok(()) => app.notify_toast(if fav {
@@ -952,52 +1167,253 @@ impl App {
                     }),
                 }
                 Task::none()
-            },
-        )
+            }))
+        })
+    }
+
+    /// Add or remove a track from a provider's library (distinct from liking, e.g. YouTube Music).
+    pub fn set_library_track(&mut self, track: &Track, in_library: bool) -> Task<Message> {
+        let provider = self.providers.for_track(track);
+        let caps = provider.capabilities(&self.settings.lock());
+        let allowed = if in_library { caps.add_to_library } else { caps.remove_from_library };
+        if !allowed {
+            return Task::none();
+        }
+        let id = track.id;
+        let track_owned = track.clone();
+        let prev_track = if !in_library {
+            if let Load::Ready(list) = &mut self.yt_tracks {
+                let pos = list.iter().position(|t| t.id == id);
+                pos.map(|i| list.remove(i))
+            } else {
+                None
+            }
+        } else {
+            if let Load::Ready(list) = &mut self.yt_tracks {
+                if !list.iter().any(|t| t.id == id) {
+                    list.insert(0, track.clone());
+                }
+            }
+            None
+        };
+        let was_liked = !in_library && self.yt_like_ids.contains(&id);
+        if was_liked {
+            super::library::apply_yt_like_toggle(&mut self.fav_ids, &mut self.yt_like_ids, id, false);
+        }
+        self.invalidate_yt_cache("library", "all");
+        self.rebuild_library();
+        Task::perform(super::blocking(move || provider.set_library_track(&track_owned, in_library)), move |r| {
+            Message::Done(super::Callback::new(move |app: &mut App| {
+                match r {
+                    Err(e) => {
+                        if !in_library {
+                            if let Some(restored) = prev_track {
+                                if let Load::Ready(list) = &mut app.yt_tracks {
+                                    if !list.iter().any(|t| t.id == id) {
+                                        list.insert(0, restored);
+                                    }
+                                }
+                            }
+                            if was_liked {
+                                super::library::apply_yt_like_toggle(&mut app.fav_ids, &mut app.yt_like_ids, id, true);
+                            }
+                        } else if let Load::Ready(list) = &mut app.yt_tracks {
+                            list.retain(|t| t.id != id);
+                        }
+                        app.rebuild_library();
+                        app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")]));
+                    }
+                    Ok(()) => {
+                        app.invalidate_yt_cache("library", "all");
+                        app.notify_toast(if in_library {
+                            crate::i18n::t("ytmusic.added_to_library")
+                        } else {
+                            crate::i18n::t("ytmusic.removed_from_library")
+                        });
+                    }
+                }
+                Task::none()
+            }))
+        })
     }
 
     pub fn toggle_favorite_album(&mut self, album: &crate::tidal::Album) -> Task<Message> {
+        let provider = self.providers.for_album(album);
+        let caps = provider.capabilities(&self.settings.lock());
+        if !caps.save_album {
+            if album.effective_source().is_yt() {
+                self.notify_toast(crate::i18n::t("ytmusic.sign_in_hint"));
+            }
+            return Task::none();
+        }
         let id = album.id;
         let fav = !self.fav_album_ids.contains(&id);
+        let album_owned = album.clone();
+        if album.effective_source().is_yt() {
+            super::library::apply_yt_like_toggle(&mut self.fav_album_ids, &mut self.yt_album_ids, id, fav);
+            let album_clone = album.clone();
+            if fav {
+                match &mut self.yt_albums {
+                    Load::Ready(list) => {
+                        if !list.iter().any(|a| a.id == id) {
+                            list.insert(0, album_clone.clone());
+                        }
+                    }
+                    Load::Idle => {
+                        self.yt_albums = Load::Ready(vec![album_clone.clone()]);
+                    }
+                    _ => {}
+                }
+            } else if let Load::Ready(list) = &mut self.yt_albums {
+                list.retain(|a| a.id != id);
+            }
+            self.invalidate_yt_cache("library", "all");
+            self.rebuild_library();
+            return Task::perform(super::blocking(move || provider.set_favorite_album(&album_owned, fav)), move |r| {
+                Message::Done(super::Callback::new(move |app: &mut App| {
+                    match r {
+                        Err(e) => {
+                            super::library::apply_yt_like_toggle(&mut app.fav_album_ids, &mut app.yt_album_ids, id, !fav);
+                            if fav {
+                                if let Load::Ready(list) = &mut app.yt_albums {
+                                    list.retain(|a| a.id != id);
+                                }
+                            } else if let Load::Ready(list) = &mut app.yt_albums {
+                                if !list.iter().any(|a| a.id == id) {
+                                    list.insert(0, album_clone.clone());
+                                }
+                            }
+                            app.rebuild_library();
+                            app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")]));
+                        }
+                        Ok(()) => {
+                            if !fav {
+                                if let Load::Ready(list) = &mut app.yt_tracks {
+                                    list.retain(|t| t.album.as_ref().map(|a| a.id) != Some(id) || app.yt_like_ids.contains(&t.id));
+                                }
+                                app.rebuild_library();
+                            }
+                            app.invalidate_yt_cache("library", "all");
+                            app.notify_toast(if fav {
+                                crate::i18n::t("added_to_my_collection")
+                            } else {
+                                crate::i18n::t("removed_from_my_collection")
+                            });
+                        }
+                    }
+                    Task::none()
+                }))
+            });
+        }
         if fav {
             self.fav_album_ids.insert(id);
         } else {
             self.fav_album_ids.remove(&id);
         }
         self.fav_albums = Load::Idle;
-        self.fetch(
-            move |t| t.set_favorite_album(id, fav),
-            move |app, r| {
+        Task::perform(super::blocking(move || provider.set_favorite_album(&album_owned, fav)), move |r| {
+            Message::Done(super::Callback::new(move |app: &mut App| {
                 if let Err(e) = r {
                     app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")]));
                 }
                 app.load_page_data()
-            },
-        )
+            }))
+        })
     }
 
     pub fn toggle_favorite_artist(&mut self, artist: &crate::tidal::Artist) -> Task<Message> {
+        let provider = self.providers.for_artist(artist);
+        let caps = provider.capabilities(&self.settings.lock());
+        if !caps.follow_artist {
+            if artist.effective_source().is_yt() {
+                self.notify_toast(crate::i18n::t("ytmusic.sign_in_hint"));
+            }
+            return Task::none();
+        }
         let id = artist.id;
         let fav = !self.fav_artist_ids.contains(&id);
+        let artist_owned = artist.clone();
+        if artist.effective_source().is_yt() {
+            super::library::apply_yt_like_toggle(&mut self.fav_artist_ids, &mut self.yt_artist_ids, id, fav);
+            let artist_clone = artist.clone();
+            let mut removed_from_list = false;
+            if fav {
+                match &mut self.yt_artists {
+                    Load::Ready(list) => {
+                        if !list.iter().any(|a| a.id == id) {
+                            list.insert(0, artist_clone.clone());
+                        }
+                    }
+                    Load::Idle => {
+                        self.yt_artists = Load::Ready(vec![artist_clone.clone()]);
+                    }
+                    _ => {}
+                }
+            } else {
+                // Keep the artist in Library > Artists if the user still has saved
+                // YT albums or tracks by them; otherwise remove immediately.
+                let has_saved_music = self.yt_albums.ready().is_some_and(|al| al.iter().any(|a| a.artists.iter().any(|ar| ar.id == id)))
+                    || self.yt_tracks.ready().is_some_and(|tr| tr.iter().any(|t| t.artists.iter().any(|ar| ar.id == id)));
+                if !has_saved_music {
+                    if let Load::Ready(list) = &mut self.yt_artists {
+                        let before = list.len();
+                        list.retain(|a| a.id != id);
+                        removed_from_list = list.len() != before;
+                    }
+                }
+            }
+            self.rebuild_library();
+            return Task::perform(super::blocking(move || provider.set_favorite_artist(&artist_owned, fav)), move |r| {
+                Message::Done(super::Callback::new(move |app: &mut App| {
+                    match r {
+                        Err(e) => {
+                            super::library::apply_yt_like_toggle(&mut app.fav_artist_ids, &mut app.yt_artist_ids, id, !fav);
+                            if fav {
+                                if let Load::Ready(list) = &mut app.yt_artists {
+                                    list.retain(|a| a.id != id);
+                                }
+                            } else if removed_from_list {
+                                if let Load::Ready(list) = &mut app.yt_artists {
+                                    if !list.iter().any(|a| a.id == id) {
+                                        list.insert(0, artist_clone.clone());
+                                    }
+                                }
+                            }
+                            app.rebuild_library();
+                            app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")]));
+                        }
+                        Ok(()) => {
+                            app.notify_toast(if fav { crate::i18n::t("following_artist") } else { crate::i18n::t("unfollowed_artist") })
+                        }
+                    }
+                    Task::none()
+                }))
+            });
+        }
         if fav {
             self.fav_artist_ids.insert(id);
         } else {
             self.fav_artist_ids.remove(&id);
         }
         self.fav_artists = Load::Idle;
-        self.fetch(
-            move |t| t.set_favorite_artist(id, fav),
-            move |app, r| {
+        Task::perform(super::blocking(move || provider.set_favorite_artist(&artist_owned, fav)), move |r| {
+            Message::Done(super::Callback::new(move |app: &mut App| {
                 match r {
                     Ok(()) => app.notify_toast(if fav { crate::i18n::t("following_artist") } else { crate::i18n::t("unfollowed_artist") }),
                     Err(e) => app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")])),
                 }
                 app.load_page_data()
-            },
-        )
+            }))
+        })
     }
 
     pub fn set_rating(&mut self, track: u64, halves: u8) {
+        // Keep cross-source twins in sync so rating or clearing on one source updates all copies.
+        for other in self.ratings.track_alias_group(track) {
+            if other != track {
+                let _ = self.ratings.set(other, halves);
+            }
+        }
         // The stars show the new value whatever happens; only when neither the
         // database nor the journal could keep it is there something to say.
         if let Err(error) = self.ratings.set(track, halves) {
@@ -1005,19 +1421,23 @@ impl App {
             self.notify_toast(crate::i18n::t("could_not_save_the_track_rating"));
         }
         self.apply_sorts();
+        self.refresh_lib_shown();
     }
 
     pub fn set_album_rating(&mut self, album: u64, halves: u8) {
-        // Rated through another edition of the same record: change that rating too,
-        // so clearing it here does not leave the other edition's stars showing.
-        if let Some(other) = self.ratings.album_alias(album).filter(|&o| o != album) {
-            let _ = self.ratings.set_album(other, halves);
+        // Rated through another edition or source of the same record: update every twin too,
+        // so clearing it here does not leave another edition's stars showing.
+        for other in self.ratings.album_alias_group(album) {
+            if other != album {
+                let _ = self.ratings.set_album(other, halves);
+            }
         }
         if let Err(error) = self.ratings.set_album(album, halves) {
             log::warn!("No se pudo guardar la valoración de álbum: {error:#}");
             self.notify_toast(crate::i18n::t("could_not_save_the_album_rating"));
         }
         self.apply_sorts();
+        self.refresh_lib_shown();
     }
 
     pub fn load_credits(&mut self, id: u64) -> Task<Message> {

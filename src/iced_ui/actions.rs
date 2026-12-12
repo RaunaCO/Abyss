@@ -140,6 +140,15 @@ impl App {
                 self.search_open = false;
                 self.play_tracks(tracks.as_ref().clone(), start)
             }
+            Message::PlayFromSource(track) => {
+                self.menu = None;
+                self.search_open = false;
+                if self.artist_links.set_preferred_track(&track, &self.artist_classes) {
+                    self.artist_links.save();
+                    self.rebuild_library();
+                }
+                self.play_tracks(vec![track], 0)
+            }
             Message::PlayFrom(source, start) => {
                 let tracks = self.source_tracks(&source);
                 self.play_tracks(tracks, start)
@@ -268,7 +277,11 @@ impl App {
             }
             Message::OpenInfo(target) => self.open_info(target),
             Message::AlbumToPlaylist(id, uuid) => self.add_album_to_playlist(id, uuid),
+            Message::PlaylistToPlaylist(pl, target) => self.add_playlist_to_playlist(pl, target),
             Message::QueueAlbum(id, next) => self.queue_album(id, next),
+            Message::QueuePlaylist(pl, next) => self.queue_playlist(pl, next),
+            Message::ShufflePlaylist(pl) => self.shuffle_playlist(pl),
+            Message::QueueTracks(tracks, next) => self.queue_tracks(tracks, next),
             Message::CloseInfo => {
                 self.info_panel = None;
                 Task::none()
@@ -279,6 +292,195 @@ impl App {
                 self.menu = None;
                 self.toggle_favorite(&track)
             }
+            Message::ToggleLibraryTrack(track, in_library) => {
+                self.menu = None;
+                self.set_library_track(&track, in_library)
+            }
+            Message::ToggleSavedTrack(track, save) => {
+                self.menu = None;
+                self.toggle_saved_track(&track, save)
+            }
+            Message::OpenEditInfo(track) => {
+                self.menu = None;
+                self.open_edit_info(&track)
+            }
+            Message::EditInfoField(field, value) => {
+                match field {
+                    0 => self.edit_draft.title = value,
+                    1 => self.edit_draft.artist = value,
+                    2 => self.edit_draft.album = value,
+                    3 => self.edit_draft.album_artist = value,
+                    4 => self.edit_draft.track_number = value,
+                    5 => self.edit_draft.disc_number = value,
+                    6 => self.edit_draft.year = value,
+                    7 => self.edit_draft.cover = value,
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::EditInfoClean => {
+                self.edit_clean_preview = Some(crate::overlay::clean_title(&self.edit_draft.title, &self.edit_draft.artist));
+                Task::none()
+            }
+            Message::EditInfoApplyClean => {
+                if let Some(clean) = self.edit_clean_preview.take() {
+                    self.edit_draft.title = clean.title;
+                    if let Some(artist) = clean.artist {
+                        self.edit_draft.artist = artist;
+                    }
+                }
+                Task::none()
+            }
+            Message::EditInfoDismissClean => {
+                self.edit_clean_preview = None;
+                Task::none()
+            }
+            Message::EditInfoChooseCover => {
+                let title = crate::i18n::t("local.choose_cover");
+                let pick = super::blocking(move || {
+                    rfd::FileDialog::new().set_title(title).add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"]).pick_file()
+                });
+                Task::perform(pick, |path| match path {
+                    Some(p) => Message::EditInfoField(7, p.to_string_lossy().into_owned()),
+                    None => Message::Wake,
+                })
+            }
+            Message::EditInfoReset => self.reset_edit_info(),
+            Message::OpenMakeAlbum => {
+                self.menu = None;
+                self.open_make_album()
+            }
+            Message::MakeAlbumField(field, value) => {
+                match field {
+                    0 => self.make_album_title = value,
+                    1 => self.make_album_artist = value,
+                    2 => self.make_album_year = value,
+                    3 => self.make_album_cover = value,
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::MakeAlbumChooseCover => {
+                let title = crate::i18n::t("local.choose_cover");
+                let pick = super::blocking(move || {
+                    rfd::FileDialog::new().set_title(title).add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"]).pick_file()
+                });
+                Task::perform(pick, |path| match path {
+                    Some(p) => Message::MakeAlbumField(3, p.to_string_lossy().into_owned()),
+                    None => Message::Wake,
+                })
+            }
+            Message::OpenEditAlbum(album) => {
+                self.menu = None;
+                self.open_edit_album(&album)
+            }
+            Message::EditAlbumField(field, value) => {
+                match field {
+                    0 => self.edit_album_draft.title = value,
+                    1 => self.edit_album_draft.album_artist = value,
+                    2 => self.edit_album_draft.year = value,
+                    3 => self.edit_album_draft.cover = value,
+                    _ => {}
+                }
+                if let Some(super::Dialog::EditAlbum { collision, .. }) = &mut self.dialog {
+                    *collision = None;
+                }
+                Task::none()
+            }
+            Message::EditAlbumChooseCover => {
+                let title = crate::i18n::t("local.choose_cover");
+                let pick = super::blocking(move || {
+                    rfd::FileDialog::new().set_title(title).add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"]).pick_file()
+                });
+                Task::perform(pick, |path| match path {
+                    Some(p) => Message::EditAlbumField(3, p.to_string_lossy().into_owned()),
+                    None => Message::Wake,
+                })
+            }
+            Message::EditAlbumConfirmMerge => self.submit_edit_album_merge(),
+            Message::EditAlbumReset => self.reset_edit_album(),
+            Message::OpenEditArtist(artist_id) => {
+                self.menu = None;
+                self.open_edit_artist(artist_id)
+            }
+            Message::EditArtistField(field, value) => {
+                match field {
+                    0 => self.edit_artist_name = value,
+                    1 => self.edit_artist_image = value,
+                    2 => self.edit_artist_aliases = value,
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::EditArtistChooseImage => {
+                let title = crate::i18n::t("local.choose_cover");
+                let pick = super::blocking(move || {
+                    rfd::FileDialog::new().set_title(title).add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"]).pick_file()
+                });
+                Task::perform(pick, |path| match path {
+                    Some(p) => Message::EditArtistField(1, p.to_string_lossy().into_owned()),
+                    None => Message::Wake,
+                })
+            }
+            Message::PromptDeleteCustomArtist => self.prompt_delete_custom_artist(),
+            Message::OpenNewEmptyAlbum(artist_name) => {
+                self.menu = None;
+                self.open_new_empty_album(artist_name)
+            }
+            Message::EmptyAlbumField(field, value) => {
+                match field {
+                    0 => self.empty_album_title = value,
+                    1 => self.empty_album_year = value,
+                    2 => self.empty_album_cover = value,
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::EmptyAlbumChooseCover => {
+                let title = crate::i18n::t("local.choose_cover");
+                let pick = super::blocking(move || {
+                    rfd::FileDialog::new().set_title(title).add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"]).pick_file()
+                });
+                Task::perform(pick, |path| match path {
+                    Some(p) => Message::EmptyAlbumField(2, p.to_string_lossy().into_owned()),
+                    None => Message::Wake,
+                })
+            }
+            Message::OpenTrackPicker(target) => {
+                self.menu = None;
+                self.open_track_picker(target)
+            }
+            Message::TrackPickerQuery(q) => {
+                self.picker_query = q;
+                Task::none()
+            }
+            Message::TrackPickerToggle(tid) => {
+                if !self.picker_selected.remove(&tid) {
+                    self.picker_selected.insert(tid);
+                }
+                Task::none()
+            }
+            Message::RemoveTrackFromVirtualAlbum(album_id, track_id) => {
+                self.menu = None;
+                self.remove_track_from_virtual_album_ui(album_id, track_id)
+            }
+            Message::MoveVirtualAlbumTrack(album_id, from, to) => {
+                self.menu = None;
+                self.move_virtual_album_track_ui(album_id, from, to);
+                Task::none()
+            }
+            Message::OpenMoveAlbumToArtist(album_id) => {
+                self.menu = None;
+                self.open_move_album_to_artist(album_id)
+            }
+            Message::MoveAlbumArtistInput(value) => {
+                self.move_album_artist = value;
+                if let Some(super::Dialog::MoveAlbumToArtist { collision, .. }) = &mut self.dialog {
+                    *collision = None;
+                }
+                Task::none()
+            }
+            Message::MoveAlbumConfirmMerge => self.submit_move_album_merge(),
             Message::ToggleFavoriteAlbum(album) => {
                 self.menu = None;
                 self.toggle_favorite_album(&album)
@@ -286,6 +488,72 @@ impl App {
             Message::ToggleFavoriteArtist(artist) => {
                 self.menu = None;
                 self.toggle_favorite_artist(&artist)
+            }
+            Message::MergeAlbumMark(album) => {
+                self.menu = None;
+                self.notify_toast(crate::i18n::text("album.merge_marked", std::slice::from_ref(&album.title)));
+                self.album_pick = Some(album);
+                Task::none()
+            }
+            Message::MergeAlbumWith(album) => {
+                self.menu = None;
+                if let Some(other) = self.album_pick.take() {
+                    if self.artist_links.merge_albums(other.id, album.id) {
+                        self.artist_links.save();
+                        self.rebuild_library();
+                        self.notify_toast(crate::i18n::t("album.merged_toast"));
+                    }
+                }
+                Task::none()
+            }
+            Message::SeparateAlbum(album) => {
+                self.menu = None;
+                let ids: Vec<u64> = self.album_twins(&album).iter().map(|a| a.id).chain([album.id]).collect();
+                self.artist_links.separate_albums(ids);
+                self.artist_links.save();
+                self.rebuild_library();
+                self.notify_toast(crate::i18n::t("album.separated_toast"));
+                Task::none()
+            }
+            Message::SetSourcePriority(code) => {
+                {
+                    let mut s = self.settings.lock();
+                    s.source_priority = code.to_string();
+                    s.save();
+                }
+                crate::identity::set_priority(code);
+                self.rebuild_library();
+                Task::none()
+            }
+            Message::MergeArtistMark(artist) => {
+                self.menu = None;
+                self.notify_toast(crate::i18n::text("artist.merge_marked", std::slice::from_ref(&artist.name)));
+                self.merge_pick = Some(artist);
+                Task::none()
+            }
+            Message::MergeArtistWith(artist) => {
+                self.menu = None;
+                if let Some(other) = self.merge_pick.take() {
+                    if self.artist_links.merge(&other, &artist) {
+                        self.artist_links.save();
+                        self.artist_lookup_started.clear();
+                        self.artist_lookup_done.clear();
+                        self.rebuild_library();
+                        self.notify_toast(crate::i18n::t("artist.merged_toast"));
+                    }
+                }
+                Task::none()
+            }
+            Message::SeparateArtist(artist) => {
+                self.menu = None;
+                let members = self.artist_members(artist.id);
+                self.artist_links.separate(members.iter().chain(std::iter::once(&artist)));
+                self.artist_links.save();
+                let ids: Vec<u64> = members.iter().map(|m| m.id).chain([artist.id]).collect();
+                self.forget_artist_twins(&ids);
+                self.rebuild_library();
+                self.notify_toast(crate::i18n::t("artist.separated_toast"));
+                Task::none()
             }
             Message::SetRating(id, halves) => {
                 self.set_rating(id, halves);
@@ -328,7 +596,14 @@ impl App {
                     .menu
                     .as_ref()
                     .map(|(p, _)| *p)
-                    .filter(|_| matches!(target, super::MenuTarget::AddToPlaylist(_) | super::MenuTarget::AddAlbumToPlaylist(_)))
+                    .filter(|_| {
+                        matches!(
+                            target,
+                            super::MenuTarget::AddToPlaylist(_)
+                                | super::MenuTarget::AddAlbumToPlaylist(_)
+                                | super::MenuTarget::AddPlaylistToPlaylist(_)
+                        )
+                    })
                     .unwrap_or_else(super::chrome::cursor);
                 self.menu = Some((at, target));
                 Task::none()
@@ -368,6 +643,17 @@ impl App {
                     return Task::perform(super::blocking(super::images::disk_usage), Message::CacheMeasured);
                 }
                 Task::none()
+            }
+            Message::OpenSettingsTab(tab) => {
+                self.settings_tab = tab;
+                self.navigate(Page::Settings)
+            }
+            Message::TidalRefreshLibrary => {
+                if self.signed_in {
+                    self.load_library()
+                } else {
+                    Task::none()
+                }
             }
             Message::SetQuality(q) => self.set_quality(q),
             Message::ToggleSetting(which) => {
@@ -448,6 +734,9 @@ impl App {
             Message::ChooseService(service) => {
                 let mut s = self.settings.lock();
                 s.preferred_service = service.to_string();
+                if service == "ytmusic" {
+                    s.ytmusic_enabled = true;
+                }
                 s.save();
                 Task::none()
             }
@@ -457,6 +746,130 @@ impl App {
             }
             Message::LastfmCancel => {
                 self.scrobbler.cancel();
+                Task::none()
+            }
+            Message::YtToggleEnabled => {
+                let enabled = {
+                    let mut s = self.settings.lock();
+                    s.ytmusic_enabled = !s.ytmusic_enabled;
+                    s.save();
+                    s.ytmusic_enabled
+                };
+                if !enabled {
+                    if self.now.as_ref().is_some_and(|n| n.track.is_yt()) {
+                        self.ytmusic.stop();
+                        self.snap.paused = true;
+                    }
+                    self.ytmusic.shutdown();
+                    self.clear_yt_likes();
+                    self.yt_tracks = Load::Idle;
+                    self.yt_albums = Load::Idle;
+                    self.yt_artists = Load::Idle;
+                    self.yt_playlists = Load::Idle;
+                    self.yt_search.clear();
+                    self.rebuild_library();
+                    Task::none()
+                } else if self.settings.lock().ytmusic_signed_in {
+                    self.load_yt_library()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::YtSignIn => {
+                if !self.settings.lock().ytmusic_enabled {
+                    let mut s = self.settings.lock();
+                    s.ytmusic_enabled = true;
+                    s.save();
+                }
+                match self.ytmusic.show_sign_in() {
+                    Ok(()) => self.notify_toast(crate::i18n::t("ytmusic.sign_in_prompt")),
+                    Err(e) => self.notify_toast(format!("{e:#}")),
+                }
+                Task::none()
+            }
+            Message::YtSignOut => {
+                if self.now.as_ref().is_some_and(|n| n.track.is_yt()) {
+                    self.ytmusic.stop();
+                    self.now = None;
+                    self.snap.paused = true;
+                }
+                self.queue.retain(|q| !q.track.is_yt());
+                self.ytmusic.sign_out();
+                {
+                    let mut s = self.settings.lock();
+                    s.ytmusic_signed_in = false;
+                    s.ytmusic_account_key = None;
+                    s.ytmusic_account = None;
+                    s.ytmusic_picture = None;
+                    s.save();
+                }
+                self.clear_yt_likes();
+                self.yt_tracks = Load::Idle;
+                self.yt_albums = Load::Idle;
+                self.yt_artists = Load::Idle;
+                self.yt_playlists = Load::Idle;
+                self.rebuild_library();
+                self.notify_toast(crate::i18n::t("ytmusic.signed_out_toast"));
+                Task::none()
+            }
+            Message::YtRefreshLibrary => Task::batch([self.load_yt_library_mode(true), self.fetch_yt_account_profile()]),
+            Message::SyncMixedToYt(uuid) => self.sync_mixed_to_yt(uuid),
+            Message::YtClearData => {
+                let yt = self.ytmusic.clone();
+                if self.now.as_ref().is_some_and(|n| n.track.is_yt()) {
+                    self.ytmusic.stop();
+                    self.now = None;
+                    self.snap.paused = true;
+                }
+                self.queue.retain(|q| !q.track.is_yt());
+                {
+                    let mut s = self.settings.lock();
+                    s.ytmusic_signed_in = false;
+                    s.ytmusic_account_key = None;
+                    s.ytmusic_account = None;
+                    s.ytmusic_picture = None;
+                    s.save();
+                }
+                self.clear_yt_likes();
+                self.yt_tracks = Load::Idle;
+                self.yt_albums = Load::Idle;
+                self.yt_artists = Load::Idle;
+                self.yt_playlists = Load::Idle;
+                self.yt_search.clear();
+                self.rebuild_library();
+                Task::perform(super::blocking(move || yt.clear_data()), |res| {
+                    Message::Done(super::Callback::new(move |app: &mut App| {
+                        match res {
+                            Ok(()) => app.notify_toast(crate::i18n::t("ytmusic.clear_done")),
+                            Err(e) => app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")])),
+                        }
+                        Task::none()
+                    }))
+                })
+            }
+            Message::LibSourceFilter(code) => {
+                self.lib_source_filter = code.to_string();
+                let yt_on = {
+                    let mut s = self.settings.lock();
+                    s.lib_source_filter = code.to_string();
+                    s.save();
+                    s.ytmusic_enabled
+                };
+                if code == "ytmusic" && yt_on {
+                    self.ytmusic.warm_up();
+                }
+                self.refresh_lib_shown();
+                Task::none()
+            }
+            Message::LibMinRating(min) => {
+                self.lib_min_rating = min;
+                self.refresh_lib_shown();
+                Task::none()
+            }
+            Message::DeleteStatsRange(range) => {
+                if matches!(self.dialog, Some(super::Dialog::DeleteStats(_))) {
+                    self.dialog = Some(super::Dialog::DeleteStats(range));
+                }
                 Task::none()
             }
             Message::SetLanguage(code) => {
@@ -598,9 +1011,7 @@ impl App {
                     s.preferred_service = "local".into();
                     s.save();
                 }
-                self.signed_in = false;
-                self.page = Page::MyTracks;
-                self.reset_data();
+                self.page = Page::Home;
                 self.load_page_data()
             }
             Message::WelcomeNext => {
@@ -626,18 +1037,26 @@ impl App {
     }
 
     fn finish_welcome(&mut self) -> Task<Message> {
-        let local = {
+        let pref = {
             let mut s = self.settings.lock();
             s.welcome_complete = true;
+            if s.preferred_service == "ytmusic" {
+                s.ytmusic_enabled = true;
+            }
             s.save();
-            s.preferred_service == "local"
+            s.preferred_service.clone()
         };
         self.welcome_step = None;
-        if local {
-            // Saved service tokens are kept: choosing local never signs the account out.
-            self.signed_in = false;
-            self.page = Page::MyTracks;
-            self.reset_data();
+        if pref == "local" {
+            // Saved service tokens are kept: choosing local never signs any account out.
+            self.page = Page::Home;
+            return self.load_page_data();
+        }
+        if pref == "ytmusic" {
+            self.page = Page::Home;
+            if self.settings.lock().ytmusic_signed_in {
+                return Task::batch([self.load_yt_library(), self.load_page_data()]);
+            }
             return self.load_page_data();
         }
         if !self.signed_in && self.settings.lock().signed_in() {

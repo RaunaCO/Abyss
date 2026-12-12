@@ -15,7 +15,7 @@ use super::rows::{track_row, RowStyle, Source};
 use super::widgets::{self, card, cover, error_message, fmt_hms, fmt_long, icon_button, line, loading, pill, scale, section_title};
 use super::{theme, App, Dialog, MenuTarget, Message, RemoveKind};
 use crate::shared::{Load, Page};
-use crate::tidal::{share_url, *};
+use crate::tidal::*;
 
 pub const PAGE_SCROLL: &str = "abyss-page";
 pub const DIALOG_TITLE_ID: &str = "abyss-dialog-title";
@@ -147,11 +147,15 @@ pub fn page_loading(app: &App) -> bool {
         Page::Home if app.home_tab == 0 => matches!(app.home, Load::Loading),
         Page::Home => matches!(app.home_extra.get(&app.home_tab), Some(Load::Loading)),
         Page::Explore => matches!(app.explore, Load::Loading),
-        Page::Album(id) => matches!(app.albums.get(id), Some(Load::Loading)),
-        Page::Artist(id) => matches!(app.artists.get(id), Some(Load::Loading)),
+        Page::Album(id) => matches!(app.albums.get(&id.to_u64()), Some(Load::Loading)),
+        Page::Artist(id) => matches!(app.artists.get(&id.to_u64()), Some(Load::Loading)),
+        Page::Profile(id) => matches!(app.profiles.get(id), Some(Load::Loading)),
         Page::Playlist(u) => matches!(app.playlists.get(u), Some(Load::Loading)),
         Page::Mix(m) => matches!(app.mixes.get(m), Some(Load::Loading)),
-        Page::Search(q) => matches!(app.search.get(q), Some(Load::Loading)),
+        Page::Search(q) => {
+            matches!(app.search.get(q), Some(Load::Loading))
+                || (app.settings.lock().ytmusic_enabled && matches!(app.yt_search.get(q), Some(Load::Loading)))
+        }
         Page::MyTracks => matches!(app.fav_tracks, Load::Loading) && app.local_tracks.is_empty(),
         Page::MyAlbums => matches!(app.fav_albums, Load::Loading) && app.local_albums.is_empty(),
         Page::MyArtists => matches!(app.fav_artists, Load::Loading) && app.local_artists.is_empty(),
@@ -176,8 +180,15 @@ fn crumbs(app: &App) -> Vec<(String, Option<Page>)> {
         Page::Browse(_, title) => vec![home, here(title)],
         Page::Search(q) if q.is_empty() => vec![home, here(t("search"))],
         Page::Search(q) => vec![home, (crate::i18n::text("results_for", std::slice::from_ref(q)), None)],
-        Page::Album(id) => vec![home, here(app.albums.get(id).and_then(Load::ready).map_or(t("album"), |(a, _)| a.title.as_str()))],
-        Page::Artist(id) => vec![home, here(app.artists.get(id).and_then(Load::ready).map_or(t("artist"), |a| a.artist.name.as_str()))],
+        Page::Album(id) => {
+            vec![home, here(app.albums.get(&id.to_u64()).and_then(Load::ready).map_or(t("album"), |(a, _)| a.title.as_str()))]
+        }
+        Page::Artist(id) => {
+            vec![home, here(app.artists.get(&id.to_u64()).and_then(Load::ready).map_or(t("artist"), |a| a.artist.name.as_str()))]
+        }
+        Page::Profile(id) => {
+            vec![home, here(app.profiles.get(id).and_then(Load::ready).map_or(t("profile.label"), |p| p.name.as_str()))]
+        }
         Page::Mix(id) => vec![for_you, here(app.mixes.get(id).and_then(Load::ready).map_or(t("mix"), |(m, _)| m.title.as_str()))],
         Page::Replay => vec![for_you, here(t("replay"))],
         Page::Discover => vec![for_you, here(t("mixes_new_releases"))],
@@ -836,29 +847,67 @@ fn page_body(app: &App, width: f32) -> Element<'_, Message> {
             c.into()
         }
         Page::Search(q) => search_page(app, q, width),
-        Page::Album(id) => album_page(app, *id, width),
-        Page::Artist(id) => artist_page(app, *id, width),
+        Page::Album(id) => album_page(app, id.to_u64(), width),
+        Page::Artist(id) => artist_page(app, id.to_u64(), width),
+        Page::Profile(id) => profile_page(app, id, width),
         Page::Playlist(uuid) => playlist_page(app, uuid, width),
         Page::Mix(id) => mix_page(app, id, width),
         Page::MyTracks | Page::MyAlbums | Page::MyArtists => library_page(app, width),
         Page::MyPlaylists => {
-            // As GPUI: title with its sort menu, "New playlist", the filter, the grid.
-            let new =
-                pill(crate::i18n::t("playlist.create"), None, true, Some(Message::OpenDialog(Dialog::NewPlaylist { add: Vec::new() })));
+            // As GPUI: title with its sort menu, create buttons, the filter, the grid.
+            let s = app.settings.lock().clone();
+            let mut btns = row![].spacing(10).align_y(Alignment::Center);
+            let mut has_provider_btn = false;
+            for (src_id, label) in app.providers.priority_options() {
+                if let Some(prov) = app.providers.by_id(src_id) {
+                    if prov.capabilities(&s).playlists_crud {
+                        let primary = !has_provider_btn;
+                        has_provider_btn = true;
+                        let btn_label = if prov.source() == crate::tidal::Source::Tidal {
+                            crate::i18n::t("playlist.create").to_string()
+                        } else {
+                            crate::i18n::text("playlist.create_in", &[label.to_string()])
+                        };
+                        btns = btns.push(pill(
+                            btn_label,
+                            None,
+                            primary,
+                            Some(Message::OpenDialog(Dialog::NewPlaylist {
+                                add: Vec::new(),
+                                target: super::PlaylistTarget::Provider(prov.source()),
+                            })),
+                        ));
+                    }
+                }
+            }
+            let new_mixed = pill(
+                crate::i18n::t("playlist.new_mixed"),
+                Some(Icon::Plus),
+                !has_provider_btn,
+                Some(Message::OpenDialog(Dialog::NewPlaylist { add: Vec::new(), target: super::PlaylistTarget::Mixed })),
+            );
+            btns = btns.push(new_mixed);
             let mut c = column![
                 title_sort(crate::i18n::t("playlists"), "playlists"),
-                container(new).padding(Padding { bottom: 16.0, ..Default::default() }),
+                container(btns).padding(Padding { bottom: 16.0, ..Default::default() }),
                 filter_box(app)
             ];
-            match &app.my_playlists {
-                Load::Ready(l) if l.is_empty() => c = c.push(widgets::notice(Icon::Playlist, crate::i18n::t("you_have_no_playlists_yet"))),
-                Load::Ready(l) => {
-                    c = c.push(grid(
-                        l.iter().filter(|p| app.text_matches(&[&p.title, &p.creator])).cloned().map(Item::Playlist).collect(),
-                        width,
-                    ))
-                }
-                other => c = c.push(load_state(Some(other))),
+            let mut combined: Vec<Playlist> = app.mixed_playlists.iter().map(|p| p.to_playlist()).collect();
+            combined.extend(app.my_playlists.ready().cloned().unwrap_or_default());
+            combined.extend(app.yt_playlists.ready().cloned().unwrap_or_default());
+            let still_loading = (app.signed_in && matches!(app.my_playlists, Load::Loading))
+                || (app.settings.lock().ytmusic_enabled && matches!(app.yt_playlists, Load::Loading));
+            if !combined.is_empty() {
+                c = c.push(grid(
+                    combined.iter().filter(|p| app.text_matches(&[&p.title, &p.creator])).cloned().map(Item::Playlist).collect(),
+                    width,
+                ));
+            } else if still_loading {
+                c = c.push(load_state(Some(&Load::<()>::Loading)));
+            } else if let (true, Load::Failed(err)) = (app.signed_in, &app.my_playlists) {
+                c = c.push(load_state(Some(&Load::<()>::Failed(err.clone()))));
+            } else {
+                c = c.push(widgets::notice(Icon::Playlist, crate::i18n::t("you_have_no_playlists_yet")));
             }
             c.into()
         }
@@ -887,14 +936,81 @@ fn page_body(app: &App, width: f32) -> Element<'_, Message> {
     }
 }
 
+fn build_non_tidal_home_rows(app: &App) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let albums: Vec<Item> = app.lib_albums.iter().take(12).cloned().map(Item::Album).collect();
+    if !albums.is_empty() {
+        rows.push(Row { title: crate::i18n::t("albums").into(), items: albums, kind: RowKind::Cards });
+    }
+    let mut playlists: Vec<Item> = app.mixed_playlists.iter().map(|p| Item::Playlist(p.to_playlist())).collect();
+    if let Some(yt) = app.yt_playlists.ready() {
+        playlists.extend(yt.iter().cloned().map(Item::Playlist));
+    }
+    playlists.truncate(12);
+    if !playlists.is_empty() {
+        rows.push(Row { title: crate::i18n::t("playlists").into(), items: playlists, kind: RowKind::Cards });
+    }
+    let artists: Vec<Item> = app.lib_artists.iter().take(12).cloned().map(Item::Artist).collect();
+    if !artists.is_empty() {
+        rows.push(Row { title: crate::i18n::t("artists").into(), items: artists, kind: RowKind::Cards });
+    }
+    let tracks: Vec<Item> = app.lib_tracks.iter().take(10).cloned().map(Item::Track).collect();
+    if !tracks.is_empty() {
+        rows.push(Row { title: crate::i18n::t("songs").into(), items: tracks, kind: RowKind::Cards });
+    }
+    rows
+}
+
 fn home(app: &App, width: f32) -> Element<'_, Message> {
     // GPUI has no tabs here: Staff picks and Uploads are sections of
     // "Mixes & new releases" (see `discover`).
     let mut c = column![title_sized(crate::i18n::t("home"), None, scale::TYPE_DISPLAY, 20.0)];
-    let data = Some(&app.home);
-    match data {
-        Some(Load::Ready(rows)) => c = c.push(super::home::view(app, rows, width)),
-        other => c = c.push(load_state(other)),
+    if app.signed_in {
+        let data = Some(&app.home);
+        match data {
+            Some(Load::Ready(rows)) => c = c.push(super::home::view(app, rows, width)),
+            other => c = c.push(load_state(other)),
+        }
+        return c.into();
+    }
+    let rows = build_non_tidal_home_rows(app);
+    if !rows.is_empty() || !app.recents.is_empty() {
+        c = c.push(super::home::view(app, &rows, width));
+    } else {
+        let s = app.settings.lock().clone();
+        let mut actions = row![].spacing(10);
+        if s.ytmusic_enabled && !s.ytmusic_signed_in {
+            actions = actions.push(pill(crate::i18n::t("ytmusic.sign_in"), Some(Icon::Link), true, Some(Message::YtSignIn)));
+        }
+        actions = actions.push(pill(
+            crate::i18n::t("add_music_folder"),
+            Some(Icon::Upload),
+            !s.ytmusic_enabled,
+            Some(Message::ChooseLocal(true)),
+        ));
+        actions = actions.push(pill(
+            crate::i18n::t("accounts.manage"),
+            Some(Icon::Settings),
+            false,
+            Some(Message::OpenSettingsTab(super::settings::ACCOUNT_TAB)),
+        ));
+        let actions = actions.wrap().vertical_spacing(10);
+        let card = container(
+            column![
+                text(crate::i18n::t("home.empty_title")).size(theme::TYPE_SECTION).font(widgets::semibold()).color(theme::text()),
+                text(crate::i18n::t("home.empty_body")).size(theme::TYPE_LABEL).color(theme::text_secondary()),
+                actions,
+            ]
+            .spacing(12),
+        )
+        .width(Length::Fill)
+        .padding(20)
+        .style(|_| container::Style {
+            background: Some(theme::ink(0.04).into()),
+            border: Border { color: theme::divider(), width: 1.0, radius: 14.0.into() },
+            ..Default::default()
+        });
+        c = c.push(card);
     }
     c.into()
 }
@@ -921,6 +1037,19 @@ pub(super) fn source_tag<'a>(tag: String, note: String) -> Element<'a, Message> 
 
 fn discover(app: &App, width: f32) -> Element<'_, Message> {
     let mut c = column![title(crate::i18n::t("mixes_new_releases"), Some(crate::i18n::t("mixes_editorial_picks_and_new_releases").into()))];
+    if !app.signed_in {
+        c = c.push(widgets::notice(Icon::Mix, crate::i18n::t("discover.requires_tidal")));
+        c = c.push(
+            container(pill(
+                crate::i18n::t("accounts.manage"),
+                Some(Icon::Settings),
+                false,
+                Some(Message::OpenSettingsTab(super::settings::ACCOUNT_TAB)),
+            ))
+            .padding([12, 0]),
+        );
+        return c.into();
+    }
     // GPUI keeps the loading dots of each section in a 72 px band.
     let waiting =
         || -> Element<'_, Message> { container(widgets::loading_dots()).width(Length::Fill).height(72).center(Length::Fill).into() };
@@ -1053,11 +1182,38 @@ fn head_pad(width: f32) -> f32 {
 pub(super) struct Head {
     width: f32,
     short: bool,
+    /// Lines the title takes (1 to 3), so a long title grows the header instead of being clipped.
+    lines: u8,
+    /// Extra height the details need beyond the usual (a note under the artist, say).
+    extra: f32,
 }
 
 impl Head {
     pub(super) fn of(app: &App, width: f32) -> Self {
-        Self { width, short: app.viewport.height < 720.0 }
+        Self { width, short: app.viewport.height < 720.0, lines: 1, extra: 0.0 }
+    }
+
+    /// Size the header for `name`: estimates how many lines the title wraps to in the room
+    /// beside the cover (a wide CJK glyph counts a full em, the rest about half and a bit).
+    pub(super) fn titled(mut self, name: &str) -> Self {
+        let (size, _) = self.title();
+        let room = (self.width - 2.0 * self.pad() - self.cover() - 18.0 - 24.0).max(120.0);
+        let em: f32 = name
+            .chars()
+            .map(|c| match c as u32 {
+                0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF => 1.0,
+                _ => 0.58,
+            })
+            .sum();
+        let lines = (em * size * 1.1 / room).ceil().clamp(1.0, 3.0);
+        self.lines = lines as u8;
+        self
+    }
+
+    /// Reserve `px` more height for the details (a note or a row of badges they carry).
+    pub(super) fn with_extra(mut self, px: f32) -> Self {
+        self.extra = px;
+        self
     }
 
     fn pad(self) -> f32 {
@@ -1076,7 +1232,9 @@ impl Head {
 
     /// Height of the cover row: the cover, or the details beside it if taller.
     fn row_h(self) -> f32 {
-        self.cover().max(if self.short { 152.0 } else { HEAD_INFO })
+        let (_, lead) = self.title();
+        let info = (if self.short { 152.0 } else { HEAD_INFO }) + f32::from(self.lines.saturating_sub(1)) * lead + self.extra;
+        self.cover().max(info)
     }
 
     /// Space between the cover row and the rule over the actions.
@@ -1150,10 +1308,10 @@ fn header<'a>(
 }
 
 /// A labelled action under a header: icon with a small caption (GPUI's `action`).
-fn head_action<'a>(i: Icon, label: &'a str, active: bool, msg: Message) -> Element<'a, Message> {
+fn head_action<'a>(i: Icon, label: impl Into<std::borrow::Cow<'a, str>>, active: bool, msg: Message) -> Element<'a, Message> {
     let (glyph, caption) = if active { (theme::accent(), theme::accent()) } else { (theme::text(), theme::text_secondary()) };
     let b = button(
-        column![super::icons::icon(i, 18.0, glyph), text(label).size(scale::TYPE_CAPTION).font(widgets::medium()).color(caption)]
+        column![super::icons::icon(i, 18.0, glyph), text(label.into()).size(scale::TYPE_CAPTION).font(widgets::medium()).color(caption)]
             .spacing(5)
             .align_x(Alignment::Center),
     )
@@ -1241,17 +1399,16 @@ fn disc_heading<'a>(disc: u32, later: bool) -> Element<'a, Message> {
 fn album_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
     let Some(Load::Ready((album, tracks))) = app.albums.get(&id) else { return whole_page_state(app, app.albums.get(&id)) };
     let total: u64 = tracks.iter().map(|t| t.duration as u64).sum();
-    let count = if tracks.len() == 1 {
-        crate::i18n::t("1_track").to_string()
-    } else {
-        crate::i18n::text("tracks.count", &[tracks.len().to_string()])
-    };
+    let count = widgets::tracks_count_text(tracks.len());
     let meta = [count, album.year().to_string(), if total > 0 { fmt_hms(total) } else { String::new() }]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let local = crate::local::is_local_id(id);
+    let is_virtual = crate::overlay::is_virtual_album_id(id);
+    let provider = app.providers.for_album(album);
+    let caps = provider.capabilities(&app.settings.lock());
+    let local = caps.editable_metadata && !is_virtual;
     let fav = app.fav_album_ids.contains(&id);
     let artist_name = row![
         super::icons::icon(Icon::Artist, 14.0, theme::text_secondary()),
@@ -1259,35 +1416,92 @@ fn album_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    let artist: Element<'_, Message> = match album.artists.first().filter(|a| a.id != 0) {
-        Some(a) => mouse_area(super::wash::track(artist_name))
-            .on_press(Message::Navigate(Page::Artist(a.id)))
+    let artist_target = album.artists.first().and_then(|a| {
+        let iid = a.item_id();
+        if !iid.is_empty() {
+            Some(iid)
+        } else {
+            app.custom_artists
+                .canonical_key_and_name(&a.name)
+                .and_then(|(k, _)| app.virtual_artist_key_to_id.get(&k).copied())
+                .map(crate::tidal::ItemId::Virtual)
+        }
+    });
+    let artist: Element<'_, Message> = match artist_target {
+        Some(target_id) => mouse_area(super::wash::track(artist_name))
+            .on_press(Message::Navigate(Page::Artist(target_id)))
             .interaction(iced::mouse::Interaction::Pointer)
             .into(),
         None => artist_name.into(),
     };
     let mut badges = row![].spacing(8).align_y(Alignment::Center);
+    if is_virtual {
+        badges = badges.push(widgets::badge(crate::i18n::t("artist.in_abyss"), theme::text_secondary(), theme::ink(0.10)));
+    } else if let Some(b) = widgets::source_badge(album.effective_source()) {
+        badges = badges.push(b);
+    }
     if let Some(b) = widgets::quality_badge(&album.tags) {
         badges = badges.push(b);
     }
     if album.explicit {
         badges = badges.push(widgets::explicit_badge());
     }
+    let twins = app.album_twins(album);
     let mut details = column![artist, text(meta).size(theme::TYPE_LABEL).color(theme::text_secondary()), badges].spacing(8);
+    if !twins.is_empty() {
+        let names: Vec<&'static str> = twins.iter().map(|t| app.providers.display_name_for(t.effective_source())).collect();
+        details = details.push(
+            text(crate::i18n::text("album.also_on", &[names.join(" \u{b7} ")])).size(theme::TYPE_LABEL).color(theme::text_secondary()),
+        );
+    }
     if app.settings.lock().show_ratings {
         details = details.push(widgets::stars_sized(app, id, true, 17.0));
     }
     let mut secondary: Vec<Element<'_, Message>> = Vec::new();
-    if local {
+    if is_virtual {
+        secondary.push(head_action(
+            Icon::Plus,
+            crate::i18n::t("artist.add_tracks"),
+            false,
+            Message::OpenTrackPicker(super::TrackPickerTarget::ExistingVirtualAlbum {
+                album_id: id,
+                album_title: album.title.clone(),
+                artist_name: album.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+                year: album.release_date.clone(),
+                cover: album.cover.as_deref().map(crate::overlay::display_cover).unwrap_or_default(),
+            }),
+        ));
+        secondary.push(head_action(Icon::Edit, crate::i18n::t("overlay.edit_album"), false, Message::OpenEditAlbum(album.clone())));
+        secondary.push(head_action(Icon::Artist, crate::i18n::t("artist.move_to_artist"), false, Message::OpenMoveAlbumToArtist(id)));
+    } else if local {
         let open = Message::Local(super::local::LocalMsg::OpenSettings);
         secondary.push(head_action(Icon::Settings, crate::i18n::t("settings"), false, open));
     } else {
-        let (glyph, label) = if fav { (Icon::HeartFilled, "sort.added") } else { (Icon::Heart, "add") };
-        secondary.push(head_action(glyph, crate::i18n::t(label), false, Message::ToggleFavoriteAlbum(album.clone())));
-        secondary.push(head_action(Icon::Link, crate::i18n::t("share"), false, Message::CopyLink(share_url("album", &id.to_string()))));
+        if caps.save_album {
+            let (glyph, label) = if fav { (Icon::HeartFilled, "sort.added") } else { (Icon::Heart, "add") };
+            secondary.push(head_action(glyph, crate::i18n::t(label), false, Message::ToggleFavoriteAlbum(album.clone())));
+        }
+        if let Some(url) = provider.album_share_url(album) {
+            secondary.push(head_action(Icon::Link, crate::i18n::t("share"), false, Message::CopyLink(url)));
+        }
     }
     secondary.push(head_action(Icon::More, crate::i18n::t("more"), false, Message::OpenMenu(MenuTarget::Album(album.clone()))));
-    let metrics = Head::of(app, width);
+    // The same record in another source (often titled in another script): one click to switch.
+    if !twins.is_empty() {
+        secondary.insert(0, head_action(Icon::Link, crate::i18n::t("artist.not_same"), false, Message::SeparateAlbum(album.clone())));
+    }
+    for twin in &twins {
+        secondary.insert(
+            0,
+            head_action(
+                Icon::Album,
+                app.providers.display_name_for(twin.effective_source()),
+                false,
+                Message::Navigate(Page::Album(twin.item_id())),
+            ),
+        );
+    }
+    let metrics = Head::of(app, width).titled(&album.title).with_extra(if twins.is_empty() { 0.0 } else { 22.0 });
     let art = mouse_area(widgets::cover_rounded(album.cover(640), metrics.cover(), scale::R_MD))
         .on_press(Message::OpenCover(album.cover(1280).unwrap_or_default()));
     let head = header(
@@ -1301,12 +1515,19 @@ fn album_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
     );
     let head_h = metrics.h();
     let style = RowStyle::new(false, false, true).rated(app).fit(width);
+    let total_tracks = tracks.len();
     let list = if tracks.is_empty() {
         widgets::notice(Icon::Album, crate::i18n::t("this_album_has_no_available_tracks"))
-    } else if tracks.iter().any(|t| t.volume_number > 1) {
+    } else if !is_virtual && tracks.iter().any(|t| t.volume_number > 1) {
         disc_list(app, tracks, head_h + widgets::SECTION_H, style)
     } else {
-        track_list(app, tracks, None, head_h + widgets::SECTION_H, style, |_, t| MenuTarget::Track(t.clone()))
+        track_list(app, tracks, None, head_h + widgets::SECTION_H, style, move |i, t| {
+            if is_virtual {
+                MenuTarget::VirtualAlbumTrack { album_id: id, index: i, total: total_tracks, track: t.clone() }
+            } else {
+                MenuTarget::Track(t.clone())
+            }
+        })
     };
     let mut c = column![head, section_title(crate::i18n::t("tracks")), list];
     if !album.copyright.is_empty() {
@@ -1332,63 +1553,189 @@ fn album_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
 }
 
 fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
-    let Some(Load::Ready(a)) = app.artists.get(&id) else { return whole_page_state(app, app.artists.get(&id)) };
+    // A merged artist shows what all its sources know; otherwise the page of this one.
+    let a: &crate::tidal::ArtistPage = match (app.artist_merged.get(&id), app.artists.get(&id)) {
+        (Some((_, merged)), _) => merged,
+        (None, Some(Load::Ready(a))) => a,
+        _ => return whole_page_state(app, app.artists.get(&id)),
+    };
     let tracks = &a.top_tracks;
-    let follows = app.fav_artist_ids.contains(&id);
-    let local = crate::local::is_local_id(id);
-    // As GPUI: Play, Radio and Follow as pills. The header is a pane of glass
-    // like the album, playlist and mix headers (GPUI leaves the portrait bare).
+    let sources = app.artist_members(id).len();
+    let is_pure_custom = crate::overlay::is_virtual_artist_id(a.artist.id) && sources <= 1;
+    let custom_id = app.custom_artist_id_for(id);
+    let follows = app.fav_artist_ids.contains(&a.artist.id);
+    let artist_caps = app.providers.capabilities_for(a.artist.effective_source(), &app.settings.lock());
     let mut primary: Vec<Element<'_, Message>> = Vec::new();
-    if !tracks.is_empty() {
-        primary.push(widgets::prominent_pill(
-            crate::i18n::t("play"),
-            Some(Icon::Play),
-            page_tint(app),
-            Some(Message::PlayAll(Source::Page)),
-        ));
-        if let Some(first) = tracks.first().filter(|_| !local) {
-            primary.push(pill(crate::i18n::t("radio"), Some(Icon::Radio), false, Some(Message::StartRadio(first.clone()))));
+    if is_pure_custom {
+        let all_tracks = app.custom_artist_tracks(a.artist.id);
+        if !all_tracks.is_empty() {
+            let shared = Arc::new(all_tracks);
+            primary.push(widgets::prominent_pill(
+                crate::i18n::t("play"),
+                Some(Icon::Play),
+                page_tint(app),
+                Some(Message::PlayTracks(shared.clone(), 0)),
+            ));
+            primary.push(pill(crate::i18n::t("shuffle"), Some(Icon::Shuffle), false, Some(Message::PlayShuffled(shared))));
+        }
+    } else {
+        if !tracks.is_empty() {
+            primary.push(widgets::prominent_pill(
+                crate::i18n::t("play"),
+                Some(Icon::Play),
+                page_tint(app),
+                Some(Message::PlayAll(Source::Page)),
+            ));
+            if artist_caps.radio {
+                if let Some(first) =
+                    tracks.first().filter(|t| app.providers.capabilities_for(t.effective_source(), &app.settings.lock()).radio)
+                {
+                    primary.push(pill(crate::i18n::t("radio"), Some(Icon::Radio), false, Some(Message::StartRadio(first.clone()))));
+                }
+            }
+        }
+        if artist_caps.follow_artist {
+            primary.push(pill(
+                if follows { crate::i18n::t("following") } else { crate::i18n::t("follow") },
+                Some(if follows { Icon::Check } else { Icon::Plus }),
+                false,
+                Some(Message::ToggleFavoriteArtist(a.artist.clone())),
+            ));
         }
     }
-    if !local {
-        primary.push(pill(
-            if follows { crate::i18n::t("following") } else { crate::i18n::t("follow") },
-            Some(if follows { Icon::Check } else { Icon::Plus }),
-            false,
-            Some(Message::ToggleFavoriteArtist(a.artist.clone())),
-        ));
+    let mut secondary =
+        vec![head_action(Icon::More, crate::i18n::t("more"), false, Message::OpenMenu(MenuTarget::Artist(a.artist.clone())))];
+    if let Some(cid) = custom_id {
+        secondary.insert(0, head_action(Icon::Edit, crate::i18n::t("artist.edit_artist"), false, Message::OpenEditArtist(cid)));
+        secondary.insert(
+            0,
+            head_action(Icon::Album, crate::i18n::t("artist.new_empty_album"), false, Message::OpenNewEmptyAlbum(a.artist.name.clone())),
+        );
+        secondary.insert(
+            0,
+            head_action(
+                Icon::Plus,
+                crate::i18n::t("artist.add_album"),
+                false,
+                Message::OpenTrackPicker(super::TrackPickerTarget::NewAlbum { artist_name: a.artist.name.clone() }),
+            ),
+        );
     }
-    let secondary = vec![head_action(Icon::More, crate::i18n::t("more"), false, Message::OpenMenu(MenuTarget::Artist(a.artist.clone())))];
-    let featured = match tracks.len() {
-        0 => String::new(),
-        1 => crate::i18n::t("1_featured_track").to_string(),
-        n => crate::i18n::text("featured_tracks", &[n.to_string()]),
+    if sources > 1 {
+        secondary.insert(0, head_action(Icon::Link, crate::i18n::t("artist.not_same"), false, Message::SeparateArtist(a.artist.clone())));
+    }
+    let featured = if is_pure_custom {
+        let total_tracks = app.custom_artist_tracks(a.artist.id).len();
+        format!("{} · {}", widgets::albums_count_text(a.albums.len()), widgets::tracks_count_text(total_tracks))
+    } else {
+        match tracks.len() {
+            0 => String::new(),
+            1 => crate::i18n::t("1_featured_track").to_string(),
+            n => crate::i18n::text("featured_tracks", &[n.to_string()]),
+        }
     };
-    let metrics = Head::of(app, width);
+    // What the page is still waiting for: the search for the same artist elsewhere, or its page.
+    let searching = app.artist_lookup_started.contains(&id) && !app.artist_lookup_done.contains(&id);
+    let loading_others = app.artist_members(id).iter().any(|m| matches!(app.artists.get(&m.id), Some(Load::Loading)));
+    let merged_note: Option<String> = if searching {
+        Some(crate::i18n::t("artist.searching_sources").to_string())
+    } else if sources > 1 {
+        let names: Vec<String> = app
+            .artist_members(id)
+            .iter()
+            .map(|m| {
+                if crate::overlay::is_virtual_artist_id(m.id) {
+                    crate::i18n::t("artist.in_abyss").to_string()
+                } else {
+                    app.providers.display_name_for(m.effective_source()).to_string()
+                }
+            })
+            .collect();
+        let mut note = crate::i18n::text("artist.merged_sources", &[names.join(" \u{b7} ")]);
+        if loading_others {
+            note = format!("{note} \u{b7} {}", crate::i18n::t("artist.loading_sources"));
+        }
+        Some(note)
+    } else {
+        None
+    };
+    let merged_note = merged_note.map(|s| text(s).size(theme::TYPE_LABEL).color(theme::text_secondary()));
+    let badge_el: Option<Element<'_, Message>> = if is_pure_custom {
+        Some(widgets::badge(crate::i18n::t("artist.in_abyss"), theme::text_secondary(), theme::ink(0.10)))
+    } else {
+        widgets::source_badge(a.artist.effective_source())
+    };
+    let artist_details: Element<'_, Message> = match badge_el {
+        Some(badge) => {
+            column![text(featured).size(theme::TYPE_LABEL).color(theme::text_secondary()), badge].push(merged_note).spacing(6).into()
+        }
+        None => column![text(featured).size(theme::TYPE_LABEL).color(theme::text_secondary())].push(merged_note).spacing(6).into(),
+    };
+    let metrics = Head::of(app, width).titled(&a.artist.name);
     let head = header(
         cover(a.artist.picture(640), metrics.cover(), true),
         crate::i18n::t("artist").into(),
         a.artist.name.clone(),
-        text(featured).size(theme::TYPE_LABEL).color(theme::text_secondary()).into(),
+        artist_details,
         metrics,
         primary,
         secondary,
     );
     let head_h = metrics.h();
     let mut c = column![head];
+    if is_pure_custom {
+        if !a.albums.is_empty() {
+            let items: Vec<Item> = a.albums.iter().cloned().map(Item::Album).collect();
+            c = c.push(shelf_panel(crate::i18n::t("albums").into(), &items, width));
+        }
+        if !tracks.is_empty() {
+            let style = RowStyle::new(true, true, false).rated(app).fit(width);
+            c = c.push(section_title(crate::i18n::t("artist.tracks_without_album")));
+            c = c.push(track_list(app, tracks, None, head_h + widgets::SECTION_H, style, |_, t| MenuTarget::Track(t.clone())));
+        }
+        if a.albums.is_empty() && tracks.is_empty() {
+            c = c.push(widgets::notice(Icon::Album, crate::i18n::t("artist.empty_custom_notice")));
+        }
+        return c.into();
+    }
     if !tracks.is_empty() {
         let style = RowStyle::new(true, true, false).rated(app).fit(width);
         c = c.push(section_title(crate::i18n::t("top_tracks")));
         c = c.push(track_list(app, tracks, None, head_h + widgets::SECTION_H, style, |_, t| MenuTarget::Track(t.clone())));
     }
+    let abyss_albums: Vec<Item> =
+        a.albums.iter().filter(|al| crate::overlay::is_virtual_album_id(al.id)).cloned().map(Item::Album).collect();
+    let real_albums: Vec<Album> = a.albums.iter().filter(|al| !crate::overlay::is_virtual_album_id(al.id)).cloned().collect();
     for (t, list) in [
-        (crate::i18n::t("albums"), &a.albums),
+        (crate::i18n::t("albums"), &real_albums),
         (crate::i18n::t("eps_and_singles"), &a.singles),
         (crate::i18n::t("appears_on"), &a.appears_on),
     ] {
-        if !list.is_empty() {
-            c = c.push(shelf_panel(t.into(), &list.iter().cloned().map(Item::Album).collect::<Vec<_>>(), width));
+        // On a merged artist each shelf says where its albums come from: the leading source's own
+        // first, then what only the other sources have.
+        let lead = a.artist.effective_source();
+        let mut sources_in_list: Vec<crate::tidal::Source> = vec![lead];
+        for album in list.iter() {
+            if !sources_in_list.contains(&album.effective_source()) {
+                sources_in_list.push(album.effective_source());
+            }
         }
+        for src in sources_in_list {
+            let items: Vec<Item> =
+                list.iter().filter(|al| sources == 1 || al.effective_source() == src).cloned().map(Item::Album).collect();
+            if items.is_empty() {
+                continue;
+            }
+            let title =
+                if sources > 1 && src != lead { format!("{t} \u{b7} {}", app.providers.display_name_for(src)) } else { t.to_string() };
+            c = c.push(shelf_panel(title, &items, width));
+            if sources == 1 {
+                break;
+            }
+        }
+    }
+    if !abyss_albums.is_empty() {
+        c = c.push(shelf_panel(crate::i18n::t("artist.in_abyss").into(), &abyss_albums, width));
     }
     if !a.similar.is_empty() {
         c = c.push(shelf_panel(
@@ -1417,10 +1764,26 @@ fn playlist_page<'a>(app: &'a App, uuid: &str, width: f32) -> Element<'a, Messag
     let total: u64 = tracks.iter().map(|t| t.duration as u64).sum();
     let own = app.is_own_playlist(uuid);
     let saved = app.is_saved_playlist(uuid);
+    let is_mixed = crate::mixed_playlists::is_mixed_id(uuid);
     // As GPUI: creator, up to two lines of description, then the count.
     let mut details = column![].spacing(8);
+    if is_mixed {
+        details = details.push(widgets::badge(crate::i18n::t("playlist.mixed_badge"), theme::text_secondary(), theme::ink(0.10)));
+    } else if let Some(b) = widgets::source_badge(pl.source) {
+        details = details.push(b);
+    }
     if !pl.creator.is_empty() {
-        details = details.push(line(pl.creator.clone(), scale::TYPE_SMALL, theme::text()).font(widgets::semibold()));
+        let creator_txt = line(pl.creator.clone(), scale::TYPE_SMALL, theme::text()).font(widgets::semibold());
+        let profile_target =
+            pl.creator_profile_id().filter(|_| app.providers.get(pl.effective_source()).capabilities(&app.settings.lock()).user_profiles);
+        let creator_el: Element<'a, Message> = match profile_target {
+            Some(pid) => mouse_area(super::wash::track(creator_txt))
+                .on_press(Message::Navigate(Page::Profile(pid)))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into(),
+            None => creator_txt.into(),
+        };
+        details = details.push(creator_el);
     }
     if !pl.description.is_empty() {
         details = details.push(
@@ -1431,23 +1794,27 @@ fn playlist_page<'a>(app: &'a App, uuid: &str, width: f32) -> Element<'a, Messag
         );
     }
     details = details.push(
-        text(crate::i18n::text("tracks.count_detail", &[tracks.len().to_string(), fmt_hms(total)]))
-            .size(scale::TYPE_LABEL)
-            .color(theme::text_secondary()),
+        text(widgets::tracks_count_detail_text(tracks.len(), &fmt_hms(total))).size(scale::TYPE_LABEL).color(theme::text_secondary()),
     );
     let mut secondary: Vec<Element<'a, Message>> = Vec::new();
     if own {
         let edit = Message::OpenDialog(Dialog::EditPlaylist { uuid: uuid.to_string() });
         secondary.push(head_action(Icon::Edit, crate::i18n::t("edit"), false, edit));
+        if is_mixed && app.settings.lock().ytmusic_enabled && app.settings.lock().ytmusic_signed_in && tracks.iter().any(|t| t.is_yt()) {
+            secondary.push(head_action(Icon::Sync, crate::i18n::t("playlist.sync_yt"), false, Message::SyncMixedToYt(uuid.to_string())));
+        }
         let delete = Message::OpenDialog(Dialog::DeletePlaylist { uuid: uuid.to_string(), title: pl.title.clone() });
         secondary.push(head_action(Icon::Close, crate::i18n::t("delete"), false, delete));
-    } else {
+    } else if app.providers.for_playlist_uuid(uuid).is_some_and(|p| p.capabilities(&app.settings.lock()).save_playlist) {
         let (glyph, label) = if saved { (Icon::HeartFilled, "saved") } else { (Icon::Heart, "save") };
         secondary.push(head_action(glyph, crate::i18n::t(label), false, Message::ToggleSavedPlaylist(pl.clone())));
     }
-    secondary.push(head_action(Icon::Link, crate::i18n::t("share"), false, Message::CopyLink(share_url("playlist", uuid))));
-    secondary.push(head_action(Icon::More, crate::i18n::t("more"), false, Message::OpenMenu(MenuTarget::AddToPlaylist(tracks.clone()))));
-    let metrics = Head::of(app, width);
+    let pl_share = crate::tidal::share_url_for(pl.source, "playlist", uuid.strip_prefix("yt:").unwrap_or(uuid));
+    if let Some(url) = pl_share {
+        secondary.push(head_action(Icon::Link, crate::i18n::t("share"), false, Message::CopyLink(url)));
+    }
+    secondary.push(head_action(Icon::More, crate::i18n::t("more"), false, Message::OpenMenu(MenuTarget::Playlist(pl.clone()))));
+    let metrics = Head::of(app, width).titled(&pl.title);
     let head = header(
         widgets::cover_rounded(pl.cover(640), metrics.cover(), scale::R_MD),
         crate::i18n::t("playlist").into(),
@@ -1474,9 +1841,85 @@ fn playlist_page<'a>(app: &'a App, uuid: &str, width: f32) -> Element<'a, Messag
     column![head, filter_box(app), list].into()
 }
 
+fn profile_page<'a>(app: &'a App, id: &crate::tidal::ItemId, width: f32) -> Element<'a, Message> {
+    let Some(Load::Ready(profile)) = app.profiles.get(id) else {
+        return whole_page_state(app, app.profiles.get(id));
+    };
+    let mut details = column![].spacing(8);
+    if let Some(b) = widgets::source_badge(profile.source) {
+        details = details.push(b);
+    }
+    let count_text = if profile.playlists.len() == 1 {
+        crate::i18n::t("profile.playlist_count_one").to_string()
+    } else {
+        crate::i18n::text("profile.playlist_count", &[profile.playlists.len().to_string()])
+    };
+    details = details.push(text(count_text).size(scale::TYPE_LABEL).color(theme::text_secondary()));
+    let metrics = Head::of(app, width).titled(&profile.name);
+    let head = header(
+        widgets::cover(profile.avatar(320), metrics.cover(), true),
+        crate::i18n::t("profile.label").into(),
+        profile.name.clone(),
+        details.into(),
+        metrics,
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut c = column![head].spacing(16);
+    if profile.playlists.is_empty() {
+        c = c.push(widgets::notice(Icon::Playlist, crate::i18n::t("profile.no_playlists")));
+        return c.into();
+    }
+    c = c.push(section_title(crate::i18n::t("profile.public_playlists")));
+    let can_save = app.providers.get(profile.source).capabilities(&app.settings.lock()).save_playlist;
+    let mut rows = column![].spacing(6);
+    for pl in &profile.playlists {
+        let own = app.is_own_playlist(&pl.uuid);
+        let saved = app.is_saved_playlist(&pl.uuid);
+        let sub = if pl.number_of_tracks > 0 {
+            widgets::tracks_count_text(pl.number_of_tracks as usize)
+        } else if !pl.description.is_empty() {
+            pl.description.clone()
+        } else {
+            profile.name.clone()
+        };
+        let left = row![
+            widgets::cover_rounded(pl.cover(160), 48.0, 6.0),
+            container(
+                column![
+                    line(pl.title.clone(), scale::TYPE_BODY, theme::text()).font(widgets::semibold()),
+                    line(sub, scale::TYPE_CAPTION, theme::text_secondary()),
+                ]
+                .spacing(3)
+            )
+            .width(Length::Fill)
+            .clip(true),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let mut r = row![mouse_area(container(left).width(Length::Fill).padding([6, 8]))
+            .on_press(Message::Navigate(Page::Playlist(pl.uuid.clone())))
+            .on_right_press(Message::OpenMenu(MenuTarget::Playlist(pl.clone())))
+            .interaction(iced::mouse::Interaction::Pointer),]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if !own && can_save {
+            let (glyph, label) = if saved { (Icon::HeartFilled, "saved") } else { (Icon::Heart, "save") };
+            r = r.push(head_action(glyph, crate::i18n::t(label), false, Message::ToggleSavedPlaylist(pl.clone())));
+        }
+        rows = rows.push(container(r).width(Length::Fill).padding([4, 8]).style(|_| container::Style {
+            background: Some(theme::surface().into()),
+            border: iced::Border { color: theme::divider(), width: 1.0, radius: 10.0.into() },
+            ..Default::default()
+        }));
+    }
+    c = c.push(rows);
+    c.into()
+}
+
 fn mix_page<'a>(app: &'a App, id: &str, width: f32) -> Element<'a, Message> {
     let Some(Load::Ready((mix, tracks))) = app.mixes.get(id) else { return whole_page_state(app, app.mixes.get(id)) };
-    let metrics = Head::of(app, width);
+    let metrics = Head::of(app, width).titled(&mix.title);
     let head = header(
         widgets::cover_rounded(mix.image.clone(), metrics.cover(), scale::R_MD),
         crate::i18n::t("mix").into(),
@@ -1512,7 +1955,8 @@ fn search_page<'a>(app: &'a App, q: &str, width: f32) -> Element<'a, Message> {
     let mut c = column![title(crate::i18n::text("results_for", &[q.to_string()]), None)];
     match app.search.get(q) {
         Some(Load::Ready(r)) => {
-            if let Some(top) = &r.top {
+            let main_top = r.top.as_ref().filter(|top| crate::identity::top_result_matches(q, top));
+            if let Some(top) = main_top {
                 c = c.push(section_title(crate::i18n::t("top_result")));
                 c = c.push(top_hit(top));
             }
@@ -1520,7 +1964,7 @@ fn search_page<'a>(app: &'a App, q: &str, width: f32) -> Element<'a, Message> {
                 c = c.push(section_title(crate::i18n::t("tracks")));
                 let style = RowStyle::new(true, true, false).rated(app).fit(width);
                 // Where the list starts: the title and, when there is one, the top result.
-                let top = if r.top.is_some() { widgets::SECTION_H + TOP_HIT_H } else { 0.0 };
+                let top = if main_top.is_some() { widgets::SECTION_H + TOP_HIT_H } else { 0.0 };
                 let y0 = TITLE_H + top + widgets::SECTION_H;
                 c = c.push(track_list(app, &r.tracks, None, y0, style, |_, t| MenuTarget::Track(t.clone())));
             }
@@ -1536,11 +1980,85 @@ fn search_page<'a>(app: &'a App, q: &str, width: f32) -> Element<'a, Message> {
                     &r.playlists.iter().cloned().map(Item::Playlist).collect::<Vec<_>>(),
                 ));
             }
-            if r.top.is_none() && r.tracks.is_empty() && r.albums.is_empty() && r.artists.is_empty() && r.playlists.is_empty() {
+            if main_top.is_none()
+                && r.tracks.is_empty()
+                && r.albums.is_empty()
+                && r.artists.is_empty()
+                && r.playlists.is_empty()
+                && !app.settings.lock().ytmusic_enabled
+            {
                 c = c.push(widgets::notice(Icon::Search, crate::i18n::t("no_results")));
             }
         }
         other => c = c.push(load_state(other)),
+    }
+    let yt_caps = app.providers.capabilities_for(crate::tidal::Source::YtMusic, &app.settings.lock());
+    if yt_caps.search {
+        match app.yt_search.get(q) {
+            Some(Load::Loading) => {
+                c = c.push(section_title(crate::i18n::t("ytmusic.more_results")));
+                c = c.push(widgets::message(crate::i18n::t("ytmusic.search_loading")));
+            }
+            Some(Load::Failed(err)) => {
+                c = c.push(section_title(crate::i18n::t("ytmusic.more_results")));
+                c = c.push(widgets::message(crate::i18n::text("ytmusic.search_failed", std::slice::from_ref(err))));
+            }
+            Some(Load::Ready(yt))
+                if yt.top.as_ref().is_some_and(|top| crate::identity::top_result_matches(q, top))
+                    || !yt.tracks.is_empty()
+                    || !yt.albums.is_empty()
+                    || (yt_caps.videos_search && (!yt.videos.is_empty() || !yt.artists.is_empty() || !yt.playlists.is_empty())) =>
+            {
+                c = c.push(section_title(crate::i18n::t("ytmusic.more_results")));
+                let main_has_top = matches!(app.search.get(q), Some(Load::Ready(r)) if r.top.as_ref().is_some_and(|top| crate::identity::top_result_matches(q, top)));
+                if let Some(top) = yt.top.as_ref().filter(|top| !main_has_top && crate::identity::top_result_matches(q, top)) {
+                    c = c.push(section_title(crate::i18n::t("top_result")));
+                    c = c.push(top_hit(top));
+                }
+                if !yt.tracks.is_empty() {
+                    let style = RowStyle::new(true, true, false).rated(app).fit(width);
+                    let src = Source::List(Arc::new(yt.tracks.clone()));
+                    let mut list = column![super::rows::header(app, style)];
+                    for (i, t) in yt.tracks.iter().enumerate() {
+                        list = list.push(track_row(app, i, t, style, &src, MenuTarget::Track(t.clone())));
+                    }
+                    c = c.push(list);
+                }
+                if yt_caps.videos_search && !yt.videos.is_empty() {
+                    c = c.push(section_title(crate::i18n::t("ytmusic.videos")));
+                    let style = RowStyle::new(true, false, false).rated(app).fit(width);
+                    let src = Source::List(Arc::new(yt.videos.clone()));
+                    let mut list = column![super::rows::header(app, style)];
+                    for (i, t) in yt.videos.iter().enumerate() {
+                        list = list.push(track_row(app, i, t, style, &src, MenuTarget::Track(t.clone())));
+                    }
+                    c = c.push(list);
+                }
+                if yt_caps.videos_search && !yt.artists.is_empty() {
+                    c = c.push(card_row(
+                        crate::i18n::t("artists").into(),
+                        &yt.artists.iter().cloned().map(Item::Artist).collect::<Vec<_>>(),
+                    ));
+                }
+                if !yt.albums.is_empty() {
+                    c = c.push(card_row(crate::i18n::t("albums").into(), &yt.albums.iter().cloned().map(Item::Album).collect::<Vec<_>>()));
+                }
+                if yt_caps.videos_search && !yt.playlists.is_empty() {
+                    c = c.push(card_row(
+                        crate::i18n::t("playlists").into(),
+                        &yt.playlists.iter().cloned().map(Item::Playlist).collect::<Vec<_>>(),
+                    ));
+                }
+            }
+            _ => {
+                // If main search was empty and YT also returned nothing, show no_results.
+                if let Some(Load::Ready(r)) = app.search.get(q) {
+                    if r.top.is_none() && r.tracks.is_empty() && r.albums.is_empty() && r.artists.is_empty() && r.playlists.is_empty() {
+                        c = c.push(widgets::notice(Icon::Search, crate::i18n::t("no_results")));
+                    }
+                }
+            }
+        }
     }
     c.into()
 }
@@ -1558,7 +2076,22 @@ const LIB_STARS_W: f32 = 88.0;
 const LIB_ACTIONS_H: f32 = 36.0 + 16.0;
 
 fn library_bar<'a>(app: &'a App, section: &'static str) -> Element<'a, Message> {
-    library_controls(section, content_width(app), app.lib_grid(section), app.sort_of(section).0, &app.filter)
+    let (source_opts, show_rating_filter) = {
+        let s = app.settings.lock();
+        let show_sources = s.ytmusic_enabled || (app.signed_in && !app.local_tracks.is_empty());
+        let src = show_sources.then(|| (app.lib_source_filter.as_str(), app.providers.library_filter_options(&s)));
+        let rat = s.show_ratings && matches!(section, "tracks" | "albums");
+        (src, rat)
+    };
+    library_controls(
+        section,
+        content_width(app),
+        app.lib_grid(section),
+        app.sort_of(section).0,
+        &app.filter,
+        source_opts,
+        show_rating_filter.then_some(app.lib_min_rating),
+    )
 }
 
 /// A segmented control (GPUI's `library::segmented`): one 32 px surface with
@@ -1617,6 +2150,8 @@ fn library_controls<'a>(
     grid: bool,
     key: super::library::SortKey,
     filter: &'a str,
+    source_filter: Option<(&'a str, Vec<(&'static str, &'static str)>)>,
+    min_rating: Option<u8>,
 ) -> Element<'a, Message> {
     let cats = [("tracks", crate::i18n::t("tracks")), ("albums", crate::i18n::t("albums")), ("artists", crate::i18n::t("artists"))];
     let compact = width < 560.0;
@@ -1696,6 +2231,48 @@ fn library_controls<'a>(
     let tools = super::liquid_glass::glass(container(tools).width(Length::Fill).padding(8), 12.0)
         .optics(super::liquid_glass::Optics::POPOVER)
         .shadow(theme::popover_shadow());
+    let mut sub_filters: Vec<Element<'a, Message>> = Vec::new();
+    if let Some((active, opts)) = source_filter {
+        let seg_src = segmented(
+            opts.into_iter()
+                .map(|(code, label)| {
+                    let on = if code.is_empty() { active.is_empty() || active == "all" } else { active == code };
+                    let t = text(label).size(12.0).font(if on { widgets::semibold() } else { medium }).style(|_| text::Style {
+                        color: Some(super::wash::mix(theme::text_secondary(), theme::text(), super::wash::phase().active)),
+                    });
+                    (Element::from(t), on, Message::LibSourceFilter(code))
+                })
+                .collect(),
+        );
+        sub_filters.push(seg_src);
+    }
+    if let Some(active_min) = min_rating {
+        let rating_opts: [(u8, String); 5] = [
+            (0, crate::i18n::t("rating.filter_all").to_string()),
+            (2, "1\u{2605}+".to_string()),
+            (6, "3\u{2605}+".to_string()),
+            (8, "4\u{2605}+".to_string()),
+            (10, "5\u{2605}".to_string()),
+        ];
+        let seg_rat = segmented(
+            rating_opts
+                .into_iter()
+                .map(|(val, label)| {
+                    let on = active_min == val;
+                    let t = text(label).size(12.0).font(if on { widgets::semibold() } else { medium }).style(|_| text::Style {
+                        color: Some(super::wash::mix(theme::text_secondary(), theme::text(), super::wash::phase().active)),
+                    });
+                    (Element::from(t), on, Message::LibMinRating(val))
+                })
+                .collect(),
+        );
+        sub_filters.push(seg_rat);
+    }
+    let src_bar: Option<Element<'a, Message>> = (!sub_filters.is_empty()).then(|| {
+        container(row(sub_filters).spacing(8).align_y(Alignment::Center).wrap().vertical_spacing(6))
+            .padding(Padding { top: 8.0, ..Default::default() })
+            .into()
+    });
     let header = column![
         text(heading).size(scale::TYPE_DISPLAY).font(widgets::bold()).color(theme::text()),
         text(crate::i18n::t("your_library")).size(theme::TYPE_LABEL).color(theme::text_secondary()),
@@ -1703,7 +2280,7 @@ fn library_controls<'a>(
     .spacing(4)
     // With the column's own 18 px, 24 px above (GPUI); 16 below.
     .padding(iced::Padding { top: 6.0, bottom: 16.0, ..Default::default() });
-    let bar = column![header, tools].padding(Padding { bottom: 16.0, ..Default::default() });
+    let bar = column![header, tools].push(src_bar).padding(Padding { bottom: 16.0, ..Default::default() });
     iced::widget::sensor(bar).on_resize(|size| Message::LibraryBarSized(size.height)).into()
 }
 
@@ -1713,17 +2290,29 @@ fn library_page(app: &App, width: f32) -> Element<'_, Message> {
     let list = &app.lib_shown;
     let body: Element<'_, Message> = match section {
         "tracks" => {
-            let waiting = app.signed_in && matches!(app.fav_tracks, Load::Loading | Load::Idle) && app.local_tracks.is_empty();
+            let yt_on = app.settings.lock().ytmusic_enabled && app.settings.lock().ytmusic_signed_in;
+            let waiting = app.lib_tracks.is_empty()
+                && ((app.signed_in && matches!(app.fav_tracks, Load::Loading | Load::Idle))
+                    || (yt_on && matches!(app.yt_tracks, Load::Loading)));
             if waiting {
                 loading_block()
-            } else if let (true, true, Load::Failed(error)) = (app.signed_in, app.local_tracks.is_empty(), &app.fav_tracks) {
+            } else if let (true, true, Load::Failed(error)) = (app.signed_in, app.lib_tracks.is_empty(), &app.fav_tracks) {
                 library_failed(error)
             } else if app.lib_tracks.is_empty() {
                 widgets::notice(Icon::Track, crate::i18n::text("library.empty_tracks", &[crate::i18n::t("tidal").to_string()]))
             } else {
                 // As GPUI: Play and Shuffle over the tracks, as a list or a grid.
-                let actions =
-                    container(actions_row(Source::Page, true, Vec::new())).padding(Padding { bottom: 16.0, ..Default::default() });
+                let sel_n = super::rows::selected_count_on(&app.page);
+                let mut extra = Vec::new();
+                if sel_n >= 2 {
+                    extra.push(pill(
+                        crate::i18n::text("overlay.make_album_count", &[sel_n.to_string()]),
+                        Some(Icon::Album),
+                        false,
+                        Some(Message::OpenMakeAlbum),
+                    ));
+                }
+                let actions = container(actions_row(Source::Page, true, extra)).padding(Padding { bottom: 16.0, ..Default::default() });
                 let y0 = app.lib_bar_h + LIB_ACTIONS_H;
                 if list.is_empty() {
                     column![actions, widgets::notice(Icon::Search, crate::i18n::t("no_tracks_match_your_search"))].into()
@@ -1741,10 +2330,13 @@ fn library_page(app: &App, width: f32) -> Element<'_, Message> {
             }
         }
         "albums" => {
-            let waiting = app.signed_in && matches!(app.fav_albums, Load::Loading | Load::Idle) && app.local_albums.is_empty();
+            let yt_on = app.settings.lock().ytmusic_enabled && app.settings.lock().ytmusic_signed_in;
+            let waiting = app.lib_albums.is_empty()
+                && ((app.signed_in && matches!(app.fav_albums, Load::Loading | Load::Idle))
+                    || (yt_on && matches!(app.yt_albums, Load::Loading)));
             if waiting {
                 loading_block()
-            } else if let (true, true, Load::Failed(error)) = (app.signed_in, app.local_albums.is_empty(), &app.fav_albums) {
+            } else if let (true, true, Load::Failed(error)) = (app.signed_in, app.lib_albums.is_empty(), &app.fav_albums) {
                 library_failed(error)
             } else if app.lib_albums.is_empty() {
                 widgets::notice(Icon::Album, crate::i18n::t("you_have_not_added_any_albums_yet"))
@@ -1771,7 +2363,7 @@ fn library_page(app: &App, width: f32) -> Element<'_, Message> {
                     .filter(|(min, ..)| width >= *min)
                     .map(|(_, t, w)| (t, w))
                     .collect();
-                    let stars = (show_ratings && width >= 560.0).then(|| widgets::stars(app, album.id, true));
+                    let stars = (show_ratings && width >= 560.0).then(|| widgets::stars_row(app, album.id, true));
                     list_row(
                         cover(album.cover(160), 44.0, false),
                         album.title.clone(),
@@ -1784,10 +2376,13 @@ fn library_page(app: &App, width: f32) -> Element<'_, Message> {
             }
         }
         _ => {
-            let waiting = app.signed_in && matches!(app.fav_artists, Load::Loading | Load::Idle) && app.local_artists.is_empty();
+            let yt_on = app.settings.lock().ytmusic_enabled && app.settings.lock().ytmusic_signed_in;
+            let waiting = app.lib_artists.is_empty()
+                && ((app.signed_in && matches!(app.fav_artists, Load::Loading | Load::Idle))
+                    || (yt_on && matches!(app.yt_artists, Load::Loading)));
             if waiting {
                 loading_block()
-            } else if let (true, true, Load::Failed(error)) = (app.signed_in, app.local_artists.is_empty(), &app.fav_artists) {
+            } else if let (true, true, Load::Failed(error)) = (app.signed_in, app.lib_artists.is_empty(), &app.fav_artists) {
                 library_failed(error)
             } else if app.lib_artists.is_empty() {
                 widgets::notice(Icon::Artist, crate::i18n::t("you_are_not_following_any_artists_yet"))
@@ -1840,9 +2435,20 @@ fn list_row<'a>(
     meta: Vec<(String, f32)>,
     item: Item,
 ) -> Element<'a, Message> {
-    let names =
-        column![line(t, scale::TYPE_SMALL, theme::text()).font(widgets::medium()), line(sub, theme::TYPE_LABEL, theme::text_secondary())]
-            .spacing(2);
+    let item_source = match &item {
+        Item::Album(a) => a.effective_source(),
+        Item::Artist(a) => a.effective_source(),
+        Item::Playlist(p) => p.effective_source(),
+        Item::Track(tr) => tr.effective_source(),
+        _ => crate::tidal::Source::Tidal,
+    };
+    let name_el = line(t, scale::TYPE_SMALL, theme::text()).font(widgets::medium());
+    let title_row = row![]
+        .push(if item_source.is_yt() { widgets::leave_room(name_el, 68.0) } else { name_el.into() })
+        .push(widgets::source_badge(item_source))
+        .spacing(6)
+        .align_y(Alignment::Center);
+    let names = column![title_row, line(sub, theme::TYPE_LABEL, theme::text_secondary())].spacing(2);
     let mut r = row![art, container(names).width(Length::Fill).clip(true)].spacing(14).align_y(Alignment::Center);
     if let Some(stars) = stars {
         r = r.push(container(stars).width(LIB_STARS_W).align_x(alignment::Horizontal::Left));
@@ -2059,12 +2665,12 @@ fn album_inline<'a>(app: &'a App, album: &Album, grid_w: f32, tip_cx: f32) -> El
         (tracks.len(), tracks.iter().map(|t| u64::from(t.duration)).sum())
     };
     let year = if album.year().is_empty() { String::new() } else { format!("{} · ", album.year()) };
-    let meta = crate::i18n::text("tracks.count_duration", &[year, count.to_string(), fmt_long(total)]);
+    let meta = format!("{year}{}", widgets::tracks_count_detail_text(count, &fmt_long(total)));
     let artist = line(album.artist_names(), 13.0, theme::text_secondary());
     // The artist answers the pointer as the title does: it only brightens.
-    let artist: Element<'a, Message> = match album.artists.first().filter(|a| a.id != 0) {
+    let artist: Element<'a, Message> = match album.artists.first().filter(|a| !a.item_id().is_empty()) {
         Some(a) => mouse_area(super::wash::track(artist.live(|rest| theme::lerp(rest, theme::text(), super::wash::phase().hover))))
-            .on_press(Message::Navigate(Page::Artist(a.id)))
+            .on_press(Message::Navigate(Page::Artist(a.item_id())))
             .interaction(iced::mouse::Interaction::Pointer)
             .into(),
         _ => artist.into(),
@@ -2083,7 +2689,7 @@ fn album_inline<'a>(app: &'a App, album: &Album, grid_w: f32, tip_cx: f32) -> El
         .clip(true)
         .padding(Padding { top: 6.0, ..Default::default() }),
     ))
-    .on_press(Message::Navigate(Page::Album(album.id)))
+    .on_press(Message::Navigate(Page::Album(album.item_id())))
     .interaction(iced::mouse::Interaction::Pointer);
     let colors: Option<[Color; 3]> = album.cover(320).and_then(|url| super::images::palette(&url).try_into().ok());
     let tools = row![
@@ -2095,7 +2701,7 @@ fn album_inline<'a>(app: &'a App, album: &Album, grid_w: f32, tip_cx: f32) -> El
         ),
         icon_button(Icon::Shuffle, 20.0, theme::text_secondary(), Message::ShuffleAll(Source::List(tracks.clone()))),
         widgets::tip(
-            icon_button(Icon::Forward, 20.0, theme::text_secondary(), Message::Navigate(Page::Album(album.id))),
+            icon_button(Icon::Forward, 20.0, theme::text_secondary(), Message::Navigate(Page::Album(album.item_id()))),
             crate::i18n::t("view_album"),
         ),
         icon_button(Icon::Close, 18.0, theme::text_secondary(), Message::ToggleAlbumInline(album.clone())),
@@ -2294,7 +2900,7 @@ pub fn dialog_overlay<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Messa
             let desc_label = if new { crate::i18n::t("description_optional") } else { crate::i18n::t("description") };
             let fields = column![field(crate::i18n::t("name"), title.into()), field(desc_label, desc.into())].spacing(14);
             let fields = match dialog {
-                Dialog::NewPlaylist { add } if !add.is_empty() => {
+                Dialog::NewPlaylist { add, .. } if !add.is_empty() => {
                     let count = if add.len() == 1 {
                         crate::i18n::t("one_track_will_be_added").to_string()
                     } else {
@@ -2304,41 +2910,482 @@ pub fn dialog_overlay<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Messa
                 }
                 _ => fields,
             };
-            (
-                if new { crate::i18n::t("playlist.create").into() } else { crate::i18n::t("edit_playlist").into() },
-                fields.into(),
-                if new { crate::i18n::t("create").into() } else { crate::i18n::t("save").into() },
-            )
+            let title_text = match dialog {
+                Dialog::NewPlaylist { target: super::PlaylistTarget::Mixed, .. } => crate::i18n::t("playlist.new_mixed").into(),
+                Dialog::NewPlaylist { target: super::PlaylistTarget::Provider(src), .. } => {
+                    crate::i18n::text("playlist.create_in", &[app.providers.display_name_for(*src).to_string()])
+                }
+                _ => crate::i18n::t("edit_playlist").into(),
+            };
+            (title_text, fields.into(), if new { crate::i18n::t("create").into() } else { crate::i18n::t("save").into() })
         }
         Dialog::DeletePlaylist { title, .. } => (
             crate::i18n::t("delete_playlist").into(),
             note(crate::i18n::text("delete_this_cannot_be_undone", std::slice::from_ref(title))),
             crate::i18n::t("delete").into(),
         ),
+        Dialog::EditInfo { .. } => {
+            let d = &app.edit_draft;
+            let field_fn = |placeholder: &'static str, val: &'a str, idx: u8| {
+                text_input(placeholder, val)
+                    .on_input(move |v| Message::EditInfoField(idx, v))
+                    .on_submit(Message::DialogSubmit)
+                    .size(theme::TYPE_BODY)
+                    .padding([9, 10])
+                    .style(dialog_field_style)
+            };
+            let preview_cover = {
+                let norm = crate::overlay::normalize_cover(&d.cover);
+                (!norm.is_empty()).then_some(norm)
+            };
+            let cover_row = row![
+                widgets::cover_rounded(preview_cover, 52.0, 6.0),
+                column![
+                    text(crate::i18n::t("overlay.cover")).size(theme::TYPE_LABEL).style(widgets::faded_text(theme::text_secondary())),
+                    row![
+                        container(field_fn(crate::i18n::t("overlay.cover_placeholder"), &d.cover, 7)).width(Length::Fill),
+                        pill(crate::i18n::t("local.choose_cover"), None, false, Some(Message::EditInfoChooseCover)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+
+            let title_row = column![
+                text(crate::i18n::t("title")).size(theme::TYPE_LABEL).style(widgets::faded_text(theme::text_secondary())),
+                row![
+                    container(field_fn(crate::i18n::t("title"), &d.title, 0).id(DIALOG_TITLE_ID)).width(Length::Fill),
+                    pill(crate::i18n::t("overlay.clean_title"), None, false, Some(Message::EditInfoClean)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(6);
+
+            let mut fields = column![cover_row, title_row].spacing(12);
+            if let Some(clean) = &app.edit_clean_preview {
+                let proposed = match &clean.artist {
+                    Some(a) => format!("{a} — {}", clean.title),
+                    None => clean.title.clone(),
+                };
+                let preview = container(
+                    column![
+                        text(crate::i18n::text("overlay.clean_preview", &[proposed]))
+                            .size(theme::TYPE_LABEL)
+                            .style(widgets::faded_text(theme::text())),
+                        row![
+                            pill(crate::i18n::t("overlay.apply"), None, true, Some(Message::EditInfoApplyClean)),
+                            pill(crate::i18n::t("cancel"), None, false, Some(Message::EditInfoDismissClean)),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(theme::ink(0.06).into()),
+                    border: Border { color: theme::ink(0.14), width: 1.0, radius: 10.0.into() },
+                    ..Default::default()
+                });
+                fields = fields.push(preview);
+            }
+
+            let num_row = row![
+                container(field(crate::i18n::t("local.track_number"), field_fn("1", &d.track_number, 4).into()))
+                    .width(Length::FillPortion(1)),
+                container(field(crate::i18n::t("local.disc_number"), field_fn("1", &d.disc_number, 5).into()))
+                    .width(Length::FillPortion(1)),
+                container(field(crate::i18n::t("local.year"), field_fn("2024", &d.year, 6).into())).width(Length::FillPortion(1)),
+            ]
+            .spacing(10);
+
+            fields = fields
+                .push(field(crate::i18n::t("artist"), field_fn(crate::i18n::t("artist"), &d.artist, 1).into()))
+                .push(field(crate::i18n::t("album"), field_fn(crate::i18n::t("album"), &d.album, 2).into()))
+                .push(field(
+                    crate::i18n::t("local.album_artist"),
+                    field_fn(crate::i18n::t("local.album_artist"), &d.album_artist, 3).into(),
+                ))
+                .push(num_row);
+
+            let body = container(super::glide::glide(scrollable(fields).style(scroll_style))).max_height(430);
+            (crate::i18n::t("overlay.edit_info").into(), body.into(), crate::i18n::t("save").into())
+        }
+        Dialog::MakeAlbum { tracks } => {
+            let field_fn = |placeholder: &'static str, val: &'a str, idx: u8| {
+                text_input(placeholder, val)
+                    .on_input(move |v| Message::MakeAlbumField(idx, v))
+                    .on_submit(Message::DialogSubmit)
+                    .size(theme::TYPE_BODY)
+                    .padding([9, 10])
+                    .style(dialog_field_style)
+            };
+            let preview_cover = {
+                let norm = crate::overlay::normalize_cover(&app.make_album_cover);
+                (!norm.is_empty()).then_some(norm)
+            };
+            let cover_row = row![
+                widgets::cover_rounded(preview_cover, 52.0, 6.0),
+                column![
+                    text(crate::i18n::t("overlay.cover")).size(theme::TYPE_LABEL).style(widgets::faded_text(theme::text_secondary())),
+                    row![
+                        container(field_fn(crate::i18n::t("overlay.cover_placeholder"), &app.make_album_cover, 3)).width(Length::Fill),
+                        pill(crate::i18n::t("local.choose_cover"), None, false, Some(Message::MakeAlbumChooseCover)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            let hint = text(crate::i18n::text("overlay.make_album_hint", &[tracks.len().to_string()]))
+                .size(theme::TYPE_LABEL)
+                .style(widgets::faded_text(theme::text_secondary()));
+            let fields = column![
+                hint,
+                cover_row,
+                field(crate::i18n::t("album"), field_fn(crate::i18n::t("album"), &app.make_album_title, 0).id(DIALOG_TITLE_ID).into()),
+                field(
+                    crate::i18n::t("local.album_artist"),
+                    field_fn(crate::i18n::t("local.album_artist"), &app.make_album_artist, 1).into()
+                ),
+                field(crate::i18n::t("local.year"), field_fn("2024", &app.make_album_year, 2).into()),
+            ]
+            .spacing(12);
+            (crate::i18n::t("overlay.make_album").into(), fields.into(), crate::i18n::t("create").into())
+        }
+        Dialog::EditAlbum { collision, .. } => {
+            let d = &app.edit_album_draft;
+            let field_fn = |placeholder: &'static str, val: &'a str, idx: u8| {
+                text_input(placeholder, val)
+                    .on_input(move |v| Message::EditAlbumField(idx, v))
+                    .on_submit(Message::DialogSubmit)
+                    .size(theme::TYPE_BODY)
+                    .padding([9, 10])
+                    .style(dialog_field_style)
+            };
+            let preview_cover = {
+                let norm = crate::overlay::normalize_cover(&d.cover);
+                (!norm.is_empty()).then_some(norm)
+            };
+            let cover_row = row![
+                widgets::cover_rounded(preview_cover, 52.0, 6.0),
+                column![
+                    text(crate::i18n::t("overlay.cover")).size(theme::TYPE_LABEL).style(widgets::faded_text(theme::text_secondary())),
+                    row![
+                        container(field_fn(crate::i18n::t("overlay.cover_placeholder"), &d.cover, 3)).width(Length::Fill),
+                        pill(crate::i18n::t("local.choose_cover"), None, false, Some(Message::EditAlbumChooseCover)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            let mut fields = column![
+                cover_row,
+                field(crate::i18n::t("title"), field_fn(crate::i18n::t("album"), &d.title, 0).id(DIALOG_TITLE_ID).into()),
+                field(crate::i18n::t("local.album_artist"), field_fn(crate::i18n::t("local.album_artist"), &d.album_artist, 1).into()),
+                field(crate::i18n::t("local.year"), field_fn("2024", &d.year, 2).into()),
+            ]
+            .spacing(12);
+            if let Some(col) = collision {
+                let warn = container(
+                    column![
+                        text(crate::i18n::text(
+                            "overlay.rename_merge_guard",
+                            &[col.existing_title.clone(), col.existing_tracks.to_string()],
+                        ))
+                        .size(theme::TYPE_LABEL)
+                        .style(widgets::faded_text(theme::text())),
+                        row![pill(crate::i18n::t("overlay.merge_albums"), None, true, Some(Message::EditAlbumConfirmMerge))].spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(theme::ink(0.06).into()),
+                    border: Border { color: theme::ink(0.16), width: 1.0, radius: 10.0.into() },
+                    ..Default::default()
+                });
+                fields = fields.push(warn);
+            }
+            (crate::i18n::t("overlay.edit_album").into(), fields.into(), crate::i18n::t("save").into())
+        }
+        Dialog::EditArtist { .. } => {
+            let field_fn = |placeholder: &'static str, val: &'a str, idx: u8| {
+                text_input(placeholder, val)
+                    .on_input(move |v| Message::EditArtistField(idx, v))
+                    .on_submit(Message::DialogSubmit)
+                    .size(theme::TYPE_BODY)
+                    .padding([9, 10])
+                    .style(dialog_field_style)
+            };
+            let preview_img = {
+                let norm = crate::overlay::normalize_cover(&app.edit_artist_image);
+                (!norm.is_empty()).then_some(norm)
+            };
+            let img_row = row![
+                cover(preview_img, 52.0, true),
+                column![
+                    text(crate::i18n::t("artist.image")).size(theme::TYPE_LABEL).style(widgets::faded_text(theme::text_secondary())),
+                    row![
+                        container(field_fn(crate::i18n::t("overlay.cover_placeholder"), &app.edit_artist_image, 1)).width(Length::Fill),
+                        pill(crate::i18n::t("local.choose_cover"), None, false, Some(Message::EditArtistChooseImage)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            let fields = column![
+                img_row,
+                field(crate::i18n::t("name"), field_fn(crate::i18n::t("artist"), &app.edit_artist_name, 0).id(DIALOG_TITLE_ID).into()),
+                field(
+                    crate::i18n::t("artist.aliases"),
+                    field_fn(crate::i18n::t("artist.aliases_placeholder"), &app.edit_artist_aliases, 2).into()
+                ),
+            ]
+            .spacing(12);
+            (crate::i18n::t("artist.edit_artist").into(), fields.into(), crate::i18n::t("save").into())
+        }
+        Dialog::ConfirmDeleteCustomArtist { name, album_count, track_count } => (
+            crate::i18n::t("artist.delete_page").into(),
+            note(crate::i18n::text("artist.delete_confirm_body", &[name.clone(), album_count.to_string(), track_count.to_string()])),
+            crate::i18n::t("delete").into(),
+        ),
+        Dialog::NewEmptyAlbum { artist_name } => {
+            let field_fn = |placeholder: &'static str, val: &'a str, idx: u8| {
+                text_input(placeholder, val)
+                    .on_input(move |v| Message::EmptyAlbumField(idx, v))
+                    .on_submit(Message::DialogSubmit)
+                    .size(theme::TYPE_BODY)
+                    .padding([9, 10])
+                    .style(dialog_field_style)
+            };
+            let preview_cover = {
+                let norm = crate::overlay::normalize_cover(&app.empty_album_cover);
+                (!norm.is_empty()).then_some(norm)
+            };
+            let cover_row = row![
+                widgets::cover_rounded(preview_cover, 52.0, 6.0),
+                column![
+                    text(crate::i18n::t("overlay.cover")).size(theme::TYPE_LABEL).style(widgets::faded_text(theme::text_secondary())),
+                    row![
+                        container(field_fn(crate::i18n::t("overlay.cover_placeholder"), &app.empty_album_cover, 2)).width(Length::Fill),
+                        pill(crate::i18n::t("local.choose_cover"), None, false, Some(Message::EmptyAlbumChooseCover)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            let fields = column![
+                text(crate::i18n::text("artist.new_empty_album_for", std::slice::from_ref(artist_name)))
+                    .size(theme::TYPE_LABEL)
+                    .style(widgets::faded_text(theme::text_secondary())),
+                cover_row,
+                field(crate::i18n::t("album"), field_fn(crate::i18n::t("album"), &app.empty_album_title, 0).id(DIALOG_TITLE_ID).into()),
+                field(crate::i18n::t("local.year"), field_fn("2024", &app.empty_album_year, 1).into()),
+            ]
+            .spacing(12);
+            (crate::i18n::t("artist.new_empty_album").into(), fields.into(), crate::i18n::t("create").into())
+        }
+        Dialog::PickTracksForAlbum { target } => {
+            let search = text_input(crate::i18n::t("search"), &app.picker_query)
+                .id(DIALOG_TITLE_ID)
+                .on_input(Message::TrackPickerQuery)
+                .size(theme::TYPE_BODY)
+                .padding([9, 10])
+                .style(dialog_field_style);
+            let candidates = app.albumless_tracks();
+            let list_el: Element<'a, Message> = if candidates.is_empty() {
+                container(text(crate::i18n::t("artist.no_albumless_tracks")).size(13).style(widgets::faded_text(theme::text_secondary())))
+                    .padding([18, 8])
+                    .into()
+            } else {
+                let mut rows = column![].spacing(4);
+                for t in candidates {
+                    let selected = app.picker_selected.contains(&t.id);
+                    let mark = super::icons::icon(
+                        if selected { Icon::Check } else { Icon::Plus },
+                        14.0,
+                        if selected { theme::accent() } else { theme::text_dim() },
+                    );
+                    let info = column![
+                        line(t.display_title(), 13.0, theme::text()).font(widgets::semibold()),
+                        line(t.artist_names(), 11.5, theme::text_secondary()),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill);
+                    let r = row![mark, widgets::cover_rounded(t.cover(160), 34.0, 4.0), container(info).width(Length::Fill).clip(true)]
+                        .spacing(10)
+                        .align_y(Alignment::Center);
+                    let b = button(r)
+                        .width(Length::Fill)
+                        .padding([6, 8])
+                        .style(move |_, _| button::Style {
+                            background: Some(if selected { theme::ink(0.10) } else { Color::TRANSPARENT }.into()),
+                            border: Border { radius: 8.0.into(), ..Default::default() },
+                            ..Default::default()
+                        })
+                        .on_press(Message::TrackPickerToggle(t.id));
+                    rows = rows.push(super::wash::wash(b, theme::ink(0.06), 8.0));
+                }
+                container(super::glide::glide(scrollable(rows).style(scroll_style))).max_height(300).into()
+            };
+            let selected_note = text(crate::i18n::text("artist.selected_count", &[app.picker_selected.len().to_string()]))
+                .size(theme::TYPE_LABEL)
+                .style(widgets::faded_text(theme::text_secondary()));
+            let heading = match target {
+                super::TrackPickerTarget::NewAlbum { .. } => crate::i18n::t("artist.add_album").into(),
+                super::TrackPickerTarget::ExistingVirtualAlbum { .. } => crate::i18n::t("artist.add_tracks").into(),
+            };
+            let confirm = match target {
+                super::TrackPickerTarget::NewAlbum { .. } => crate::i18n::t("next").into(),
+                super::TrackPickerTarget::ExistingVirtualAlbum { .. } => crate::i18n::t("add").into(),
+            };
+            (heading, column![search, list_el, selected_note].spacing(10).into(), confirm)
+        }
+        Dialog::MoveAlbumToArtist { album_title, collision, .. } => {
+            let input_el = text_input(crate::i18n::t("local.album_artist"), &app.move_album_artist)
+                .id(DIALOG_TITLE_ID)
+                .on_input(Message::MoveAlbumArtistInput)
+                .on_submit(Message::DialogSubmit)
+                .size(theme::TYPE_BODY)
+                .padding([9, 10])
+                .style(dialog_field_style);
+            let mut fields = column![
+                note(crate::i18n::text("artist.move_album_hint", std::slice::from_ref(album_title))),
+                field(crate::i18n::t("local.album_artist"), input_el.into()),
+            ]
+            .spacing(12);
+            let existing: Vec<String> = app.custom_artists.artists.values().map(|e| e.name.clone()).take(10).collect();
+            if !existing.is_empty() {
+                let chips = row(existing.into_iter().map(|name| {
+                    let label = name.clone();
+                    pill(label, None, false, Some(Message::MoveAlbumArtistInput(name)))
+                }))
+                .spacing(6)
+                .wrap()
+                .vertical_spacing(6);
+                fields = fields.push(chips);
+            }
+            if let Some(col) = collision {
+                let warn = container(
+                    column![
+                        text(crate::i18n::text(
+                            "overlay.rename_merge_guard",
+                            &[col.existing_title.clone(), col.existing_tracks.to_string()],
+                        ))
+                        .size(theme::TYPE_LABEL)
+                        .style(widgets::faded_text(theme::text())),
+                        row![pill(crate::i18n::t("overlay.merge_albums"), None, true, Some(Message::MoveAlbumConfirmMerge))].spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(theme::ink(0.06).into()),
+                    border: Border { color: theme::ink(0.16), width: 1.0, radius: 10.0.into() },
+                    ..Default::default()
+                });
+                fields = fields.push(warn);
+            }
+            (crate::i18n::t("artist.move_to_artist").into(), fields.into(), crate::i18n::t("save").into())
+        }
         Dialog::SignOut => (
             crate::i18n::t("sign_out").into(),
             note(crate::i18n::text("account.signout_explanation", &[service()])),
             crate::i18n::t("sign_out").into(),
         ),
+        Dialog::DeleteStats(range) => {
+            use crate::history::DeleteRange;
+            let opt = |r: DeleteRange, key: &'static str| pill(crate::i18n::t(key), None, *range == r, Some(Message::DeleteStatsRange(r)));
+            let choices = row![
+                opt(DeleteRange::Last30Days, "last_30_days"),
+                opt(DeleteRange::ThisYear, "this_year"),
+                opt(DeleteRange::Everything, "replay.delete_everything"),
+            ]
+            .spacing(8)
+            .wrap()
+            .vertical_spacing(8);
+            let extra = if *range == DeleteRange::Everything {
+                crate::i18n::t("replay.delete_confirm_everything")
+            } else {
+                crate::i18n::t("replay.delete_confirm_partial")
+            };
+            let body =
+                column![choices, note(extra.to_string()), note(crate::i18n::t("replay.delete_keeps_ratings").to_string())].spacing(12);
+            (crate::i18n::t("replay.delete_stats").into(), body.into(), crate::i18n::t("delete").into())
+        }
         Dialog::ConfirmRemove(k) => {
             let (title, what, button) = match k {
-                RemoveKind::PlaylistTrack { title, .. } => (
-                    crate::i18n::t("remove_from_playlist"),
-                    crate::i18n::text("playlist.confirm_remove", &[title.clone(), service()]),
-                    crate::i18n::t("remove"),
-                ),
-                RemoveKind::FavTrack(t) => (
-                    crate::i18n::t("remove_from_your_collection"),
-                    crate::i18n::text("remove_from_your_favorite_tracks_in", &[t.display_title(), service()]),
-                    crate::i18n::t("remove"),
-                ),
-                RemoveKind::FavAlbum(a) => (
-                    crate::i18n::t("remove_from_your_collection"),
-                    crate::i18n::text("remove_from_your_albums_in", &[a.title.clone(), service()]),
-                    crate::i18n::t("remove"),
-                ),
-                RemoveKind::Unfollow(_, name) => {
-                    (crate::i18n::t("unfollow"), crate::i18n::text("unfollow_in", &[name.clone(), service()]), crate::i18n::t("unfollow"))
+                RemoveKind::PlaylistTrack { uuid, title, .. } => {
+                    let svc = match app.providers.for_playlist_uuid(uuid) {
+                        Some(p) => p.display_name().to_string(),
+                        None => crate::i18n::t("app.name").to_string(),
+                    };
+                    (
+                        crate::i18n::t("remove_from_playlist"),
+                        crate::i18n::text("playlist.confirm_remove", &[title.clone(), svc]),
+                        crate::i18n::t("remove"),
+                    )
+                }
+                RemoveKind::FavTrack(t) => {
+                    let provider = app.providers.for_track(t);
+                    let svc = provider.display_name().to_string();
+                    let separate_lib = provider.capabilities(&app.settings.lock()).remove_from_library;
+                    (
+                        if separate_lib { crate::i18n::t("ytmusic.remove_like") } else { crate::i18n::t("remove_from_your_collection") },
+                        crate::i18n::text("remove_from_your_favorite_tracks_in", &[t.display_title(), svc]),
+                        crate::i18n::t("remove"),
+                    )
+                }
+                RemoveKind::LibraryTrack(t) => {
+                    let svc = app.providers.display_name_for(t.effective_source()).to_string();
+                    (
+                        crate::i18n::t("remove_from_library"),
+                        crate::i18n::text("ytmusic.confirm_remove_library_track", &[t.display_title(), svc]),
+                        crate::i18n::t("remove"),
+                    )
+                }
+                RemoveKind::FavAlbum(a) => {
+                    let svc = app.providers.display_name_for(a.effective_source()).to_string();
+                    (
+                        crate::i18n::t("remove_from_your_collection"),
+                        crate::i18n::text("remove_from_your_albums_in", &[a.title.clone(), svc]),
+                        crate::i18n::t("remove"),
+                    )
+                }
+                RemoveKind::SavedAlbumFromTrack { track_title, album } => {
+                    let svc = app.providers.display_name_for(album.effective_source()).to_string();
+                    (
+                        crate::i18n::t("ytmusic.remove_album_from_library"),
+                        crate::i18n::text("ytmusic.confirm_remove_album_for_track", &[track_title.clone(), album.title.clone(), svc]),
+                        crate::i18n::t("remove"),
+                    )
+                }
+                RemoveKind::Unfollow(a) => {
+                    let svc = app.providers.display_name_for(a.effective_source()).to_string();
+                    (crate::i18n::t("unfollow"), crate::i18n::text("unfollow_in", &[a.name.clone(), svc]), crate::i18n::t("unfollow"))
                 }
             };
             (title.into(), note(what), button.into())
@@ -2346,22 +3393,42 @@ pub fn dialog_overlay<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Messa
     };
     let rule = container(Space::new().width(Length::Fill).height(1))
         .style(|_| container::Style { background: Some(super::wash::faded(theme::divider()).into()), ..Default::default() });
+    let left_btn = match dialog {
+        Dialog::EditInfo { has_override: true, .. } => {
+            Some(pill(crate::i18n::t("overlay.reset"), None, false, Some(Message::EditInfoReset)))
+        }
+        Dialog::EditAlbum { is_virtual: false, has_override: true, .. } => {
+            Some(pill(crate::i18n::t("overlay.reset"), None, false, Some(Message::EditAlbumReset)))
+        }
+        Dialog::EditArtist { .. } => {
+            Some(pill(crate::i18n::t("artist.delete_page"), Some(Icon::Close), false, Some(Message::PromptDeleteCustomArtist)))
+        }
+        _ => None,
+    };
     let footer = column![
         rule,
-        row![
-            Space::new().width(Length::Fill),
-            pill(crate::i18n::t("cancel"), None, false, Some(Message::DialogClose)),
-            pill(confirm, None, true, Some(Message::DialogSubmit))
-        ]
-        .spacing(10)
+        row![]
+            .push(left_btn)
+            .push(Space::new().width(Length::Fill))
+            .push(pill(crate::i18n::t("cancel"), None, false, Some(Message::DialogClose)))
+            .push(pill(confirm, None, true, Some(Message::DialogSubmit)))
+            .spacing(10)
     ]
     .spacing(12);
-    // GPUI: 460 px wide, 20 px padding, 18 px between parts, 16 px corners.
+    let dlg_w = match dialog {
+        Dialog::EditInfo { .. }
+        | Dialog::MakeAlbum { .. }
+        | Dialog::EditAlbum { .. }
+        | Dialog::EditArtist { .. }
+        | Dialog::NewEmptyAlbum { .. }
+        | Dialog::PickTracksForAlbum { .. } => 520.0,
+        _ => 460.0,
+    };
     let panel = container(
         column![text(heading).size(scale::TYPE_HEADING).font(widgets::semibold()).style(widgets::faded_text(theme::text())), body, footer]
             .spacing(scale::SPACE_LG),
     )
-    .width(460)
+    .width(dlg_w)
     .padding(20);
     // A pane of glass, as the menus and the info panel.
     let panel = super::liquid_glass::glass(panel, 16.0).optics(super::liquid_glass::Optics::POPOVER).shadow(theme::popover_shadow());
@@ -2406,15 +3473,16 @@ pub fn login_screen(app: &App) -> Element<'_, Message> {
         .align_x(Alignment::Center)
         .into(),
         state => column![
-            secondary(crate::i18n::t("sign_in_with_your_tidal_account_to_get_started")),
+            secondary(crate::i18n::t("login.choose_source")),
             pill(crate::i18n::t("sign_in_to_tidal"), Some(Icon::Link), true, Some(Message::StartLogin)),
+            pill(crate::i18n::t("ytmusic.sign_in"), Some(Icon::Link), false, Some(Message::YtSignIn)),
             pill(crate::i18n::t("library.open_local"), Some(Icon::Track), false, Some(Message::UseLocalOnly)),
         ]
         .push(match state {
             super::LoginState::Failed(e) => Some(text(e.clone()).size(13).color(theme::danger())),
             _ => None,
         })
-        .spacing(16)
+        .spacing(14)
         .align_x(Alignment::Center)
         .into(),
     };
@@ -2422,7 +3490,7 @@ pub fn login_screen(app: &App) -> Element<'_, Message> {
     let mark = iced::widget::image(super::images::logo()).width(if wide { 74 } else { 46 }).height(if wide { 74 } else { 46 });
     let names = column![
         text(crate::i18n::t("app.name")).size(36).font(widgets::bold()).color(theme::text()),
-        text(crate::i18n::t("unofficial_client_for_tidal")).size(11).color(theme::text_secondary()),
+        text(crate::i18n::t("app.tagline")).size(11).color(theme::text_secondary()),
     ]
     .align_x(if wide { Alignment::Center } else { Alignment::Start });
     let brand: Element<'_, Message> = if wide {
@@ -2480,15 +3548,16 @@ pub fn welcome(app: &App) -> Element<'_, Message> {
         .spacing(18)
         .into(),
         1 => {
-            let local = app.settings.lock().preferred_service == "local";
+            let pref = app.settings.lock().preferred_service.clone();
             let choices = row![
-                choice(crate::i18n::t("welcome.tidal"), !local, Message::ChooseService("tidal")),
-                choice(crate::i18n::t("welcome.local"), local, Message::ChooseService("local")),
+                choice(crate::i18n::t("welcome.tidal"), pref == "tidal" || pref.is_empty(), Message::ChooseService("tidal")),
+                choice(crate::i18n::t("ytmusic.title"), pref == "ytmusic", Message::ChooseService("ytmusic")),
+                choice(crate::i18n::t("welcome.local"), pref == "local", Message::ChooseService("local")),
             ]
             .spacing(12)
             .wrap();
-            // The account risk, shown only while TIDAL is the chosen service.
-            let risk = (!local).then(|| {
+            // The account risk, shown when choosing a streaming source (TIDAL or YouTube Music).
+            let risk = (pref != "local").then(|| {
                 container(
                     column![
                         text(crate::i18n::t("welcome.risk_title")).size(theme::TYPE_BODY).font(widgets::semibold()).color(theme::text()),
@@ -2635,7 +3704,7 @@ mod library_layout_tests {
         let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(super::super::INTER, iced::Pixels(16.0), None))
             .expect("wgpu adapter for the offscreen layout test");
         for width in [168., 260., 366., 524., 640., 760., 820., 1480.] {
-            let mut bar = library_controls("albums", width, true, super::super::library::SortKey::Added, "");
+            let mut bar = library_controls("albums", width, true, super::super::library::SortKey::Added, "", None, None);
             let mut tree = Tree::new(bar.as_widget());
             let node =
                 bar.as_widget_mut().layout(&mut tree, &renderer, &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, 1000.)));

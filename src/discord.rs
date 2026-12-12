@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 #[derive(Clone, PartialEq)]
 pub struct Activity {
     pub track_id: u64,
+    pub source: crate::tidal::Source,
+    pub source_id: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -90,6 +92,8 @@ impl Discord {
         let dur = if duration > 0.0 { duration } else { track.duration as f64 };
         let _ = self.tx.send(Msg::Set(Activity {
             track_id: track.id,
+            source: track.effective_source(),
+            source_id: track.source_id.clone(),
             title: track.display_title(),
             artist: track.artist_names(),
             album: track.album.as_ref().map(|a| a.title.clone()).unwrap_or_default(),
@@ -168,8 +172,24 @@ impl Conn {
                 "details": a.title,
                 "state": a.artist,
                 "timestamps": { "start": a.start, "end": a.end },
-                "buttons": [{ "label": crate::i18n::t("discord.listen_on_tidal"), "url": format!("https://tidal.com/browse/track/{}", a.track_id) }],
             });
+            match a.source {
+                crate::tidal::Source::Tidal => {
+                    act["buttons"] = json!([{
+                        "label": crate::i18n::t("discord.listen_on_tidal"),
+                        "url": format!("https://tidal.com/browse/track/{}", a.track_id),
+                    }]);
+                }
+                crate::tidal::Source::YtMusic => {
+                    if let Some(vid) = a.source_id.as_deref().filter(|s| !s.is_empty()) {
+                        act["buttons"] = json!([{
+                            "label": crate::i18n::t("discord.listen_on_ytmusic"),
+                            "url": format!("https://music.youtube.com/watch?v={vid}"),
+                        }]);
+                    }
+                }
+                crate::tidal::Source::Local => {}
+            }
             let mut assets = serde_json::Map::new();
             if let Some(c) = &a.cover {
                 assets.insert("large_image".into(), json!(c));

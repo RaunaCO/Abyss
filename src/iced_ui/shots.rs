@@ -270,6 +270,7 @@ fn page_shots() {
         Load::Ready(SearchResults {
             top: Some(Item::Artist(artists[0].clone())),
             tracks: tracks[..6].to_vec(),
+            videos: Vec::new(),
             albums: albums.clone(),
             artists: artists.clone(),
             playlists: playlists.clone(),
@@ -277,7 +278,7 @@ fn page_shots() {
     );
     app.apply_sorts();
     // Something playing, so the bar, the rows and the queue show it.
-    drop(app.update(Message::Navigate(Page::Album(albums[0].id))));
+    drop(app.update(Message::Navigate(Page::Album(albums[0].item_id()))));
     // Track 1 has the long title that tests truncation; `ABYSS_SHOT_TRACK=3`
     // plays "Lighthouse" instead (the README's shots).
     let start = std::env::var("ABYSS_SHOT_TRACK").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -324,8 +325,8 @@ fn page_shots() {
     };
     shoot(&mut app, "home", &nav(Page::Home));
     shoot(&mut app, "explore", &nav(Page::Explore));
-    shoot(&mut app, "album", &nav(Page::Album(albums[0].id)));
-    shoot(&mut app, "artist", &nav(Page::Artist(artists[0].id)));
+    shoot(&mut app, "album", &nav(Page::Album(albums[0].item_id())));
+    shoot(&mut app, "artist", &nav(Page::Artist(artists[0].item_id())));
     shoot(&mut app, "playlist", &nav(Page::Playlist(playlists[0].uuid.clone())));
     shoot(&mut app, "mix", &nav(Page::Mix(mixes[0].id.clone())));
     shoot(&mut app, "search", &nav(Page::Search("aurora".into())));
@@ -359,7 +360,7 @@ fn page_shots() {
     }
     let track = tracks[3].clone();
     shoot(&mut app, "menu-track", &|app| {
-        nav(Page::Album(albums[0].id))(app);
+        nav(Page::Album(albums[0].item_id()))(app);
         app.menu = Some((Point::new(700.0, 380.0), MenuTarget::Track(track.clone())));
     });
     shoot(&mut app, "menu-sort", &|app| {
@@ -368,14 +369,15 @@ fn page_shots() {
     });
     shoot(&mut app, "dialog-new", &|app| {
         nav(Page::MyPlaylists)(app);
-        app.dialog = Some(Dialog::NewPlaylist { add: Vec::new() });
+        app.dialog =
+            Some(Dialog::NewPlaylist { add: Vec::new(), target: crate::iced_ui::PlaylistTarget::Provider(crate::tidal::Source::Tidal) });
     });
     shoot(&mut app, "dialog-remove", &|app| {
         nav(Page::MyTracks)(app);
         app.dialog = Some(Dialog::ConfirmRemove(RemoveKind::FavTrack(track.clone())));
     });
     shoot(&mut app, "info-album", &|app| {
-        nav(Page::Album(albums[0].id))(app);
+        nav(Page::Album(albums[0].item_id()))(app);
         app.info_panel = Some(info::InfoTarget::Album(albums[0].clone()));
     });
     shoot(&mut app, "search-overlay", &|app| {
@@ -384,7 +386,7 @@ fn page_shots() {
         app.search_query = "aurora".into();
     });
     shoot(&mut app, "queue", &|app| {
-        nav(Page::Album(albums[0].id))(app);
+        nav(Page::Album(albums[0].item_id()))(app);
         app.search_open = false;
         if !app.show_queue {
             drop(app.update(Message::ToggleQueue));
@@ -411,7 +413,7 @@ fn page_shots() {
         app.lyrics.insert(playing, lyrics);
         app.lyrics_docs.clear();
         shoot(&mut app, name, &|app| {
-            nav(Page::Album(albums[0].id))(app);
+            nav(Page::Album(albums[0].item_id()))(app);
             if !app.show_lyrics {
                 drop(app.update(Message::ToggleLyrics));
                 std::thread::sleep(panel_motion::PANEL);
@@ -467,9 +469,9 @@ fn page_shots() {
     }
     app.now_playing_open = false;
     shoot(&mut app, "narrow-tracks", &nav(Page::MyTracks));
-    shoot(&mut app, "narrow-album", &nav(Page::Album(albums[0].id)));
+    shoot(&mut app, "narrow-album", &nav(Page::Album(albums[0].item_id())));
     shoot(&mut app, "narrow-home", &nav(Page::Home));
-    shoot(&mut app, "narrow-artist", &nav(Page::Artist(artists[0].id)));
+    shoot(&mut app, "narrow-artist", &nav(Page::Artist(artists[0].item_id())));
     // Empty, loading and failed states.
     shoot(&mut app, "empty-tracks", &|app| {
         app.fav_tracks = Load::Ready(Vec::new());
@@ -482,7 +484,7 @@ fn page_shots() {
     });
     shoot(&mut app, "failed-album", &|app| {
         app.albums.insert(999, Load::Failed("HTTP 503: the service is unavailable".into()));
-        nav(Page::Album(999))(app);
+        nav(Page::Album(999u64.into()))(app);
     });
     shoot(&mut app, "loading-home", &|app| {
         app.home = Load::Loading;

@@ -617,6 +617,7 @@ mod tests {
                     album_id: 1,
                     cover: None,
                     dur: 200,
+                    ..Default::default()
                 };
                 tx.execute(
                     "INSERT INTO history VALUES (?1, ?2, ?3, ?4)",

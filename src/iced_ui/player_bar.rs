@@ -21,9 +21,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         None => super::widgets::panel_heading(Icon::Track, crate::i18n::t("nothing_playing"), None),
         Some(track) => {
             let fav = app.fav_ids.contains(&track.id);
-            let local = track.local_path.is_some();
-            let album_id = track.album.as_ref().map(|a| a.id).filter(|id| *id != 0);
-            let artist_id = track.artists.first().map(|a| a.id).filter(|id| *id != 0);
+            let caps = app.providers.capabilities_for(track.effective_source(), &app.settings.lock());
+            let has_badge = app.providers.for_track(&track).badge_label().is_some();
+            let yt_ad = caps.external_player && app.ytmusic.snapshot().is_ad;
+            let album_id = track.album.as_ref().map(|a| a.item_id()).filter(|id| !id.is_empty());
+            let artist_id = track.artists.first().map(|a| a.item_id()).filter(|id| !id.is_empty());
             let link = |s: String, size: f32, color: Color, bold: bool, target: Option<Page>| -> Element<'_, Message> {
                 let t = line(s, size, color);
                 let t = if bold { t.font(super::widgets::bold()) } else { t };
@@ -38,7 +40,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let album = track.album.as_ref().map(|a| a.title.clone()).filter(|t| !t.trim().is_empty());
             let artists = track.artist_names();
             let sub = row![]
-                .push(album.map(|a| link(a, 11.0, theme::text_secondary(), false, album_id.map(Page::Album))))
+                .push(album.map(|a| link(a, 11.0, theme::text_secondary(), false, album_id.clone().map(Page::Album))))
                 .push((track.album.is_some() && !artists.is_empty()).then(|| text("·").size(11).color(theme::text_secondary())))
                 .push(link(artists, 11.0, theme::text_secondary(), false, artist_id.map(Page::Artist)))
                 .spacing(5)
@@ -46,8 +48,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
             // A long title leaves room for the explicit badge (else the "…"
             // title squeezes it to a sliver), as the track rows do.
             let name = link(track.display_title(), 12.0, theme::text(), true, album_id.map(Page::Album));
-            let name = if track.explicit { super::widgets::leave_room(name, 20.0) } else { name };
-            let title = row![name].push(track.explicit.then(explicit_badge)).spacing(6).align_y(Alignment::Center);
+            let is_video = track.is_video();
+            let reserve =
+                (if has_badge { 68.0 } else { 0.0 }) + (if is_video { 48.0 } else { 0.0 }) + (if track.explicit { 20.0 } else { 0.0 });
+            let name = if reserve > 0.0 { super::widgets::leave_room(name, reserve) } else { name };
+            let title = row![name]
+                .push(track.explicit.then(explicit_badge))
+                .push(is_video.then(super::widgets::video_badge))
+                .push(super::widgets::source_badge(track.effective_source()))
+                .push(yt_ad.then(|| super::widgets::badge(crate::i18n::t("ytmusic.ad_playing"), theme::gold(), theme::gold_bg())))
+                .spacing(6)
+                .align_y(Alignment::Center);
             // GPUI `heart_scale`: the heart pops after a like (paint scale, drawn per frame).
             let pop = app.heart_pop.filter(|(id, _)| *id == track.id).map(|(_, at)| at);
             // GPUI: a new track slides its title in, once per track
@@ -61,8 +72,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 super::widgets::cover_radius(42.0),
                 Message::OpenCover(big),
             );
+            let can_like = caps.like_track;
             row![art, names]
-                .push((!local).then(|| {
+                .push(can_like.then(|| {
                     super::widgets::glyph_button(
                         super::widgets::soft_glyph(
                             if fav { Icon::HeartFilled } else { Icon::Heart },

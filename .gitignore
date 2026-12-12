@@ -18,6 +18,9 @@ docs/GRAPH.md
 docs/HANDOFF-*.md
 docs/PLAN-*.md
 docs/PHASE-*.md
+docs/PROMPT-*.md
+docs/QA-FINDINGS.md
+AGENTS.md
 
 # Release artifacts (built by scripts/package.ps1)
 /dist

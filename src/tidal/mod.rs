@@ -485,6 +485,7 @@ impl Tidal {
         Ok(SearchResults {
             top,
             tracks: list("tracks").iter().filter_map(Track::parse).collect(),
+            videos: Vec::new(),
             albums: list("albums").iter().filter_map(Album::parse).collect(),
             artists: list("artists").iter().filter_map(Artist::parse).collect(),
             playlists: list("playlists").iter().filter_map(Playlist::parse).collect(),
@@ -503,12 +504,35 @@ impl Tidal {
     }
 
     pub fn playlist(&self, uuid: &str) -> Result<(Playlist, Vec<Track>)> {
-        let pl =
+        let mut pl =
             Playlist::parse(&self.get(&format!("/playlists/{uuid}"), &[])?).ok_or_else(|| anyhow!(crate::i18n::t("playlist_not_found")))?;
+        let uid = self.user_id().ok().unwrap_or(0);
+        pl.editable = uid != 0 && pl.creator_id == uid;
         // `/tracks` (unlike `/items`) carries the date each track was added.
         let items = self.paged(&format!("/playlists/{uuid}/tracks"), &[], 5000)?;
         let tracks = items.iter().filter_map(|i| Track::parse(i).map(|t| t.with_added(i))).collect();
         Ok((pl, tracks))
+    }
+
+    /// Public user profile and public playlists (unverified endpoint: `v2/user-playlists/{uid}/public`).
+    pub fn user_profile(&self, uid: u64) -> Result<UserProfile> {
+        let user_json = self.get(&format!("/users/{uid}"), &[]).ok();
+        let cc = self.country();
+        let auth_uid = self.user_id().ok();
+        let url = format!("https://api.tidal.com/v2/user-playlists/{uid}/public");
+        let playlists_json = self.send(|token| {
+            let mut req = self
+                .http
+                .get(&url)
+                .bearer_auth(token)
+                .query(&[("countryCode", cc.as_str()), ("limit", "50")])
+                .header("x-tidal-client-version", "2.47.0");
+            if let Some(me) = auth_uid {
+                req = req.header("x-tidal-authenticated-userid", me.to_string());
+            }
+            req
+        })?;
+        Ok(parse_tidal_user_profile(uid, user_json.as_ref(), &playlists_json, auth_uid))
     }
 
     /// Just the artist (name and picture): one request.
@@ -788,7 +812,7 @@ impl Tidal {
             &[("order", "DATE".into()), ("orderDirection", "DESC".into())],
             2000,
         )?;
-        Ok(items.iter().filter_map(|i| Playlist::parse(i.get("playlist")?)).collect())
+        Ok(items.iter().filter_map(|i| Playlist::parse_library_item(i, uid)).collect())
     }
 
     pub fn my_mixes(&self) -> Result<Vec<Mix>> {
@@ -854,7 +878,12 @@ impl Tidal {
         let uid = self.user_id()?;
         let v =
             self.post_form(&format!("/users/{uid}/playlists"), &[("title", title.to_string()), ("description", description.to_string())])?;
-        Playlist::parse(&v).ok_or_else(|| anyhow!(crate::i18n::t("tidal_did_not_return_the_new_playlist")))
+        let mut pl = Playlist::parse(&v).ok_or_else(|| anyhow!(crate::i18n::t("tidal_did_not_return_the_new_playlist")))?;
+        if pl.creator_id == 0 {
+            pl.creator_id = uid;
+        }
+        pl.editable = true;
+        Ok(pl)
     }
 
     pub fn edit_playlist(&self, uuid: &str, title: &str, description: &str) -> Result<()> {
@@ -1118,7 +1147,8 @@ impl Tidal {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ArtistPage {
     pub artist: Artist,
     pub top_tracks: Vec<Track>,
@@ -1210,13 +1240,16 @@ fn promotion_item(v: &Value) -> Option<Item> {
             duration: 0,
             creator: "TIDAL".into(),
             creator_id: 0,
+            creator_source_id: None,
             kind: "EDITORIAL".into(),
+            source: Source::Tidal,
+            editable: false,
         })),
         "ALBUM" => Some(Item::Album(Album {
             id: id.parse().ok()?,
             title,
             cover: image,
-            artists: vec![ArtistRef { id: 0, name: v.get("shortHeader").and_then(Value::as_str).unwrap_or("").into() }],
+            artists: vec![ArtistRef { id: 0, name: v.get("shortHeader").and_then(Value::as_str).unwrap_or("").into(), source_id: None }],
             release_date: String::new(),
             number_of_tracks: 0,
             duration: 0,
@@ -1224,7 +1257,156 @@ fn promotion_item(v: &Value) -> Option<Item> {
             explicit: false,
             tags: vec![],
             copyright: String::new(),
+            source: Source::Tidal,
+            source_id: None,
         })),
         _ => None,
+    }
+}
+
+fn looks_like_email(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = t.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.') && !domain.contains('@')
+}
+
+fn sanitize_public_name(s: &str) -> &str {
+    let t = s.trim();
+    if t.is_empty() || looks_like_email(t) {
+        ""
+    } else {
+        t
+    }
+}
+
+/// Pure parser for a TIDAL public user profile (`GET /users/{uid}` + `GET /v2/user-playlists/{uid}/public`).
+pub fn parse_tidal_user_profile(uid: u64, user_json: Option<&Value>, playlists_json: &Value, signed_in_uid: Option<u64>) -> UserProfile {
+    let mut playlists = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let arr = playlists_json.get("items").or_else(|| playlists_json.get("playlists")).and_then(Value::as_array);
+    for entry in arr.into_iter().flatten() {
+        let raw = entry.get("playlist").or_else(|| entry.get("data")).unwrap_or(entry);
+        let Some(mut pl) = Playlist::parse(raw) else { continue };
+        if !seen.insert(pl.uuid.clone()) {
+            continue;
+        }
+        if pl.creator_id == 0 {
+            pl.creator_id = uid;
+        }
+        if looks_like_email(&pl.creator) {
+            pl.creator.clear();
+        }
+        pl.editable = signed_in_uid.is_some_and(|me| me != 0 && pl.creator_id == me);
+        playlists.push(pl);
+    }
+
+    let first = sanitize_public_name(user_json.and_then(|u| u.get("firstName")).and_then(Value::as_str).unwrap_or(""));
+    let last = sanitize_public_name(user_json.and_then(|u| u.get("lastName")).and_then(Value::as_str).unwrap_or(""));
+    let nick = sanitize_public_name(user_json.and_then(|u| u.get("nickname")).and_then(Value::as_str).unwrap_or(""));
+    let uname = sanitize_public_name(user_json.and_then(|u| u.get("username")).and_then(Value::as_str).unwrap_or(""));
+    let mut name = if !nick.is_empty() {
+        nick.to_string()
+    } else if !first.is_empty() && !last.is_empty() {
+        format!("{first} {last}")
+    } else if !first.is_empty() {
+        first.to_string()
+    } else {
+        uname.to_string()
+    };
+    if name.is_empty() {
+        name = playlists
+            .iter()
+            .find(|p| !p.creator.is_empty() && !looks_like_email(&p.creator))
+            .map(|p| p.creator.clone())
+            .unwrap_or_else(|| crate::i18n::t("profile.unnamed").to_string());
+    }
+    for pl in &mut playlists {
+        if pl.creator.is_empty() {
+            pl.creator = name.clone();
+        }
+    }
+    let picture = user_json.and_then(|u| u.get("picture")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    UserProfile { id: ItemId::Tidal(uid), source: Source::Tidal, name, picture, playlists }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_tidal_user_profile_handles_nested_and_direct_playlist_items() {
+        let user = json!({
+            "id": 999,
+            "firstName": "Elena",
+            "lastName": "Vega",
+            "picture": "abcd-1234"
+        });
+        let playlists = json!({
+            "items": [
+                {
+                    "playlist": {
+                        "uuid": "pl-1",
+                        "title": "Late Night Synth",
+                        "type": "USER",
+                        "numberOfTracks": 12,
+                        "creator": { "id": 999, "name": "Elena Vega" }
+                    }
+                },
+                {
+                    "uuid": "pl-2",
+                    "title": "Ambient Study",
+                    "type": "USER",
+                    "numberOfTracks": 8,
+                    "creator": { "id": 999 }
+                }
+            ]
+        });
+        let prof = parse_tidal_user_profile(999, Some(&user), &playlists, Some(100));
+        assert_eq!(prof.name, "Elena Vega");
+        assert_eq!(prof.picture.as_deref(), Some("abcd-1234"));
+        assert_eq!(prof.playlists.len(), 2);
+        assert!(!prof.playlists[0].editable, "other user's public playlists must not be editable");
+        assert!(!prof.playlists[1].editable);
+        assert_eq!(prof.playlists[1].creator, "Elena Vega");
+
+        let own_prof = parse_tidal_user_profile(999, Some(&user), &playlists, Some(999));
+        assert!(own_prof.playlists[0].editable, "own profile playlists are editable");
+    }
+
+    #[test]
+    fn parse_tidal_user_profile_never_exposes_email_as_public_name() {
+        let user = json!({
+            "id": 4242,
+            "firstName": "",
+            "lastName": "",
+            "nickname": "",
+            "username": "private.person@example.com"
+        });
+        let playlists = json!({
+            "items": [
+                {
+                    "uuid": "pl-email",
+                    "title": "Public Mix",
+                    "type": "USER",
+                    "numberOfTracks": 5,
+                    "creator": { "id": 4242, "name": "private.person@example.com" }
+                }
+            ]
+        });
+        let prof = parse_tidal_user_profile(4242, Some(&user), &playlists, Some(100));
+        assert!(!prof.name.contains('@'), "e-mail must never appear as public profile name: {}", prof.name);
+        assert_eq!(prof.name, crate::i18n::t("profile.unnamed"));
+        assert_eq!(prof.playlists[0].creator, crate::i18n::t("profile.unnamed"));
+
+        // Non-email usernames (e.g. a real handle) are still accepted.
+        let user_handle = json!({ "id": 4243, "username": "synth_lover" });
+        let prof2 = parse_tidal_user_profile(4243, Some(&user_handle), &json!({ "items": [] }), None);
+        assert_eq!(prof2.name, "synth_lover");
     }
 }

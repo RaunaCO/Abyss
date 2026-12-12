@@ -242,6 +242,7 @@ fn home_item<'a>(item: Item, width: f32, collection: bool) -> Element<'a, Messag
     let menu = match &item {
         Item::Album(a) if collection => Some(MenuTarget::Album(a.clone())),
         Item::Artist(a) if collection => Some(MenuTarget::Artist(a.clone())),
+        Item::Playlist(p) if collection => Some(MenuTarget::Playlist(p.clone())),
         Item::Track(t) if collection => Some(MenuTarget::Track(t.clone())),
         _ => None,
     };
@@ -290,13 +291,28 @@ pub fn search_overlay(app: &App) -> Option<Element<'_, Message>> {
     // has them stay, dimmed, instead of flashing the loading dots on every
     // keystroke (the dots only when there is nothing to show yet).
     let (found, stale) = match app.search.get(q) {
-        Some(Load::Ready(r)) => (Some(r), false),
-        Some(Load::Failed(_)) => (None, false),
+        Some(Load::Ready(r))
+            if !r.tracks.is_empty()
+                || !r.albums.is_empty()
+                || !r.artists.is_empty()
+                || !r.playlists.is_empty()
+                || !app.settings.lock().ytmusic_enabled =>
+        {
+            (Some(r), false)
+        }
+        Some(Load::Ready(_)) => match app.yt_search.get(q) {
+            Some(Load::Ready(yt)) => (Some(yt), false),
+            _ => (app.search.get(q).and_then(Load::ready), false),
+        },
+        Some(Load::Failed(_)) => match app.yt_search.get(q) {
+            Some(Load::Ready(yt)) => (Some(yt), false),
+            _ => (None, false),
+        },
         _ => {
             let earlier = q.char_indices().map(|(i, _)| &q[..i]).filter(|p| !p.trim().is_empty()).rev().find_map(|p| {
                 match app.search.get(p.trim()) {
                     Some(Load::Ready(r)) => Some(r),
-                    _ => None,
+                    _ => app.yt_search.get(p.trim()).and_then(Load::ready),
                 }
             });
             (earlier, true)
@@ -335,10 +351,31 @@ pub fn search_overlay(app: &App) -> Option<Element<'_, Message>> {
                     .into(),
             );
         }
+    } else if let Some(target_page) = app.providers.parse_url(q) {
+        let (glyph, label) = match &target_page {
+            Page::Profile(_) => (Icon::Artist, crate::i18n::t("profile.open_link")),
+            _ => (Icon::Playlist, crate::i18n::t("playlist.open_link")),
+        };
+        list.push(heading(true, label));
+        let row_body = row![
+            icon(glyph, 16.0, theme::accent()),
+            container(line(q.to_string(), widgets::scale::TYPE_LABEL, theme::text()).font(widgets::semibold()))
+                .width(Length::Fill)
+                .clip(true),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        list.push(widgets::soft(
+            button(container(row_body).height(46).align_y(alignment::Vertical::Center))
+                .width(Length::Fill)
+                .padding([0, 12])
+                .on_press(Message::SearchSubmit),
+            9.0,
+        ));
     } else {
         match (found, app.search.get(q)) {
             (Some(found), _) => {
-                if let Some(top) = &found.top {
+                if let Some(top) = found.top.as_ref().filter(|top| crate::identity::top_result_matches(q, top)) {
                     let (title, sub, url, round) = item_text(top);
                     let sub = match top {
                         Item::Album(a) => album_sub(a.artist_names()),
@@ -442,6 +479,7 @@ mod tests {
             explicit: false,
             tags: Vec::new(),
             copyright: String::new(),
+            ..Default::default()
         })
     }
 

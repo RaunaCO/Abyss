@@ -8,6 +8,7 @@ GitHub's security advisories for `RaunaCO/Abyss` rather than public issues.
 
 | Asset | Threat | Status |
 | --- | --- | --- |
+| YouTube Music session cookies | Read or used by someone with access to your Windows user | Kept by WebView2 in its own profile, protected as Edge protects its own; **not mitigated** against malware running as you |
 | TIDAL refresh / access tokens | Read from disk by another user, a backup, a synced folder or a stolen drive | Mitigated on Windows (DPAPI) |
 | Same tokens | Read by malware running as the same Windows user | **Not mitigated.** DPAPI decrypts for any process of that user. No desktop app can fully prevent this. |
 | Last.fm session key | Same as the TIDAL tokens | Mitigated on Windows (DPAPI, `lastfm_protected_session`); the same residual risk from malware running as your user |
@@ -42,6 +43,17 @@ GitHub's security advisories for `RaunaCO/Abyss` rather than public issues.
   from memory and `settings.json`. Tokens are **not** revoked on TIDAL's side,
   because no revocation endpoint is used. Revoke sessions from your TIDAL
   account page if a device is lost.
+
+## YouTube Music session
+
+- Sign-in happens on Google's own page inside a WebView2 window. Abyss does not read
+  or store the Google password.
+- Requests to YouTube's web API are made from that page (`SAPISIDHASH`), so the
+  cookies stay in the WebView2 profile (`%LOCALAPPDATA%\abyss\ytm-webview\`).
+- The bridge (`src/ytmusic/bridge.js`) accepts commands only from Abyss. All `unsafe`
+  COM code is in `src/ytmusic/webview_win.rs`.
+- Cached pages (`ytm-cache\`) are encrypted with DPAPI and separated per account.
+- Sign out deletes the cookies; *Clear data* deletes the profile.
 
 ## Token storage
 
@@ -112,15 +124,11 @@ TIDAL's public app credentials, not user secrets.
 
 ## Dependencies
 
-`cargo audit --no-fetch` (RustSec database of 2026-11-11, run 2026-11-22):
-**0 vulnerabilities**, 19 warnings. One is "unsound": RUSTSEC-2026-0253 in `lru`
-0.16, which Iced's text renderer (`cryoglyph`) requires. It needs `LruCache::pop`
-and a key whose `Drop` panics; `cryoglyph` only calls `pop_lru` and its keys have
-no `Drop`, so that path is not reached. The rest are "unmaintained", for crates
-of both interfaces in the lockfile: transitive, through `gpui` (font
-shaping: `rustybuzz`, `ttf-parser`, …), through `souvlaki` (`zbus`/`zvariant`,
-Linux-only and not compiled on Windows) or through `async-std`/`instant`/`paste`.
-None is directly actionable in Abyss without upstream releases.
+`cargo audit` (run 2026-12-12 for 1.9.0): **0 vulnerabilities** after updating
+`serde_json` to 1.0.157. The remaining warnings are crates marked unmaintained or
+yanked and one "unsound" notice (RUSTSEC-2026-0253 in `lru` 0.16, required by Iced's
+text renderer, which only calls `pop_lru` on keys without `Drop`, so the path is not
+reached). CI runs `cargo audit` on every pull request.
 
 Run `cargo install cargo-audit && cargo audit` before each release.
 

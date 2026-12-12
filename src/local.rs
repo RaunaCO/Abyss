@@ -88,7 +88,7 @@ fn album_id(album: &str, artist: Option<&str>) -> u64 {
 }
 
 fn artist_ref(name: String) -> ArtistRef {
-    ArtistRef { id: hash64(&format!("artist|{}", key(&name))), name: name.trim().to_string() }
+    ArtistRef { id: hash64(&format!("artist|{}", key(&name))), name: name.trim().to_string(), source_id: None }
 }
 
 impl Entry {
@@ -168,6 +168,7 @@ impl Entry {
             id: album_id(title, self.album_artist.as_deref().or(self.artist.as_deref())),
             title: title.clone(),
             cover: self.cover.as_ref().map(|p| format!("local:{}", p.to_string_lossy())),
+            source_id: None,
         });
         if let Ok(mut extra) = EXTRA.lock() {
             extra.get_or_insert_with(HashMap::new).insert(id, (self.year.clone(), self.album_artist.clone(), self.genre.clone()));
@@ -188,6 +189,9 @@ impl Entry {
             added: self.added,
             bpm: None,
             local_path: Some(self.path),
+            source: crate::tidal::Source::Local,
+            source_id: None,
+            source_meta: None,
         }
     }
 
@@ -503,6 +507,8 @@ pub fn albums(tracks: &[Track]) -> Vec<(Album, Vec<Track>)> {
                 explicit: false,
                 tags: Vec::new(),
                 copyright: String::new(),
+                source: crate::tidal::Source::Local,
+                source_id: None,
             };
             Some((album, list))
         })
@@ -525,7 +531,13 @@ pub fn artists(tracks: &[Track], albums: &[Album]) -> Vec<ArtistPage> {
             let page = pages.entry(artist.id).or_insert_with(|| {
                 order.push(artist.id);
                 ArtistPage {
-                    artist: Artist { id: artist.id, name: artist.name.clone(), picture: None },
+                    artist: Artist {
+                        id: artist.id,
+                        name: artist.name.clone(),
+                        picture: None,
+                        source: crate::tidal::Source::Local,
+                        source_id: None,
+                    },
                     top_tracks: Vec::new(),
                     albums: Vec::new(),
                     singles: Vec::new(),
@@ -982,7 +994,11 @@ mod pipeline_tests {
 
     #[test]
     fn search_keys_do_not_match_across_fields() {
-        let track = Track { title: "Hello".into(), artists: vec![ArtistRef { id: 1, name: "World".into() }], ..Default::default() };
+        let track = Track {
+            title: "Hello".into(),
+            artists: vec![ArtistRef { id: 1, name: "World".into(), source_id: None }],
+            ..Default::default()
+        };
         let key = search_key(&track);
         assert!(key.contains("hello") && key.contains("world"));
         assert!(!key.contains("hello world"));

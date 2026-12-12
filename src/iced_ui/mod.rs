@@ -136,10 +136,20 @@ pub enum MenuTarget {
         index: usize,
         track: Track,
     },
+    /// A track inside an Abyss virtual album (can be removed from album or reordered).
+    VirtualAlbumTrack {
+        album_id: u64,
+        index: usize,
+        total: usize,
+        track: Track,
+    },
     /// Pick a playlist to add these tracks to.
     AddToPlaylist(Vec<Track>),
     /// Pick a playlist to add a whole album to (loaded when picked).
     AddAlbumToPlaylist(u64),
+    /// Pick a playlist to add every track of another playlist to.
+    AddPlaylistToPlaylist(Playlist),
+    Playlist(Playlist),
     Album(Album),
     Artist(Artist),
     /// The sound output devices.
@@ -160,14 +170,81 @@ pub enum Drag {
     Volume,
 }
 
+/// Where a newly created playlist lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaylistTarget {
+    Mixed,
+    Provider(crate::tidal::Source),
+}
+
+/// Where the albumless track picker sends its chosen tracks.
+#[derive(Clone, Debug)]
+pub enum TrackPickerTarget {
+    /// From an artist page's "Add album…": opens `Dialog::MakeAlbum` with `artist_name` prefilled.
+    NewAlbum { artist_name: String },
+    /// From a virtual album page's "Add tracks…": appends tracks straight into this virtual album.
+    ExistingVirtualAlbum { album_id: u64, album_title: String, artist_name: String, year: String, cover: String },
+}
+
 /// A modal dialog (playlists, confirmations).
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)] // one at a time, never in a collection
 pub enum Dialog {
-    NewPlaylist { add: Vec<u64> },
-    EditPlaylist { uuid: String },
-    DeletePlaylist { uuid: String, title: String },
+    NewPlaylist {
+        add: Vec<Track>,
+        target: PlaylistTarget,
+    },
+    EditPlaylist {
+        uuid: String,
+    },
+    DeletePlaylist {
+        uuid: String,
+        title: String,
+    },
+    /// Core metadata overlay editor (`metadata-overrides.json`) for any track.
+    EditInfo {
+        base: Track,
+        has_override: bool,
+    },
+    /// Group 2+ selected tracks into a virtual album with shared album metadata.
+    MakeAlbum {
+        tracks: Vec<Track>,
+    },
+    /// Edit any album (bulk edit on virtual albums; album-level override on real albums).
+    EditAlbum {
+        base: Album,
+        is_virtual: bool,
+        has_override: bool,
+        collision: Option<crate::overlay::RenameCollision>,
+    },
+    /// Edit a custom (virtual) artist's name, image, and aliases.
+    EditArtist {
+        old_name: String,
+        artist_id: u64,
+    },
+    /// Explicit confirmation before deleting a custom artist page (tracks stay in `saved-tracks.json`).
+    ConfirmDeleteCustomArtist {
+        name: String,
+        album_count: usize,
+        track_count: usize,
+    },
+    /// Create a new 0-track virtual album under a custom artist so tracks can be added later.
+    NewEmptyAlbum {
+        artist_name: String,
+    },
+    /// Pick albumless tracks from the user's Library (with search and multi-select).
+    PickTracksForAlbum {
+        target: TrackPickerTarget,
+    },
+    /// Move a virtual album to another artist (with rename-merge guard on collision).
+    MoveAlbumToArtist {
+        album_id: u64,
+        album_title: String,
+        old_artist: String,
+        collision: Option<crate::overlay::RenameCollision>,
+    },
     SignOut,
+    DeleteStats(crate::history::DeleteRange),
     ConfirmRemove(RemoveKind),
 }
 
@@ -176,13 +253,17 @@ pub enum Dialog {
 pub enum RemoveKind {
     PlaylistTrack { uuid: String, index: usize, title: String },
     FavTrack(Track),
+    LibraryTrack(Track),
     FavAlbum(Album),
-    Unfollow(u64, String),
+    SavedAlbumFromTrack { track_title: String, album: Album },
+    Unfollow(Artist),
 }
 
 pub struct App {
     pub window: Option<window::Id>,
     pub tidal: Tidal,
+    pub ytmusic: crate::ytmusic::YtMusic,
+    pub providers: crate::providers::ProviderRegistry,
     data_epoch: u64,
     pub player: Player,
     events: Receiver<audio::Event>,
@@ -217,8 +298,10 @@ pub struct App {
     pub albums: HashMap<u64, Load<(Album, Vec<Track>)>>,
     pub playlists: HashMap<String, Load<(Playlist, Vec<Track>)>>,
     pub artists: HashMap<u64, Load<ArtistPage>>,
+    pub profiles: HashMap<ItemId, Load<UserProfile>>,
     pub mixes: HashMap<String, Load<(Mix, Vec<Track>)>>,
     pub search: HashMap<String, Load<SearchResults>>,
+    pub yt_search: HashMap<String, Load<SearchResults>>,
     pub search_query: String,
     pub search_open: bool,
     pub search_gen: u64,
@@ -226,8 +309,22 @@ pub struct App {
     pub fav_albums: Load<Vec<Album>>,
     pub fav_artists: Load<Vec<Artist>>,
     pub my_playlists: Load<Vec<Playlist>>,
+    pub yt_tracks: Load<Vec<Track>>,
+    pub yt_albums: Load<Vec<Album>>,
+    pub yt_artists: Load<Vec<Artist>>,
+    pub yt_playlists: Load<Vec<Playlist>>,
+    /// YT Music playlist uuids just created in this session (eligible for quiet background load retries).
+    pub yt_just_created_playlists: HashSet<String>,
+    pub mixed_playlists: Vec<crate::mixed_playlists::MixedPlaylist>,
+    pub lib_source_filter: String,
+    /// Minimum star rating filter in Library (half-stars: 0 = All, 2 = 1★+, 6 = 3★+, 8 = 4★+, 10 = 5★).
+    pub lib_min_rating: u8,
     pub my_mixes: Load<Vec<Mix>>,
     pub fav_ids: HashSet<u64>,
+    /// Ids of the YouTube Music tracks/albums/artists saved or followed (kept apart so a TIDAL reload cannot drop them).
+    pub yt_like_ids: HashSet<u64>,
+    pub yt_album_ids: HashSet<u64>,
+    pub yt_artist_ids: HashSet<u64>,
     pub fav_album_ids: HashSet<u64>,
     pub fav_artist_ids: HashSet<u64>,
     pub lyrics: HashMap<u64, Load<Lyrics>>,
@@ -284,8 +381,10 @@ pub struct App {
     pub menu_exit: Option<(Point, MenuTarget, Instant)>,
     pub maximized: bool,
     hwnd: Option<isize>,
-    /// Ctrl is down: the wheel zooms instead of scrolling.
+    /// Ctrl is down: the wheel zooms instead of scrolling (and Ctrl+click toggles multi-select).
     ctrl_held: bool,
+    /// Shift is down: Shift+click extends multi-selection in track lists.
+    shift_held: bool,
     /// The last time something other than a timer happened (see `poll_ms`).
     active_at: Instant,
     /// Side panel resize: where the pointer started and the width then.
@@ -358,6 +457,74 @@ pub struct App {
     dropped: Vec<std::path::PathBuf>,
     pub lib_albums: Vec<Album>,
     pub lib_artists: Vec<Artist>,
+    /// The Library's artists before merging (search needs the local ones on their own).
+    pub lib_artists_raw: Vec<Artist>,
+    /// Artists the Library shows as one although several sources have them.
+    pub lib_artist_groups: Vec<crate::identity::Group>,
+    /// Albums that exist in more than one source (the Library lists only the leading copy).
+    pub lib_album_groups: Vec<crate::identity::AlbumGroup>,
+    /// For each song the Library lists: the same song in the other sources.
+    pub lib_track_twins: HashMap<u64, Vec<Track>>,
+    /// The album marked to merge with another.
+    pub album_pick: Option<Album>,
+    /// Track count and length of YT Music albums, learned from their pages (see `identity::Shapes`).
+    pub yt_shapes: crate::identity::Shapes,
+    pub shape_inflight: Option<u64>,
+    pub shape_failed: HashSet<u64>,
+    /// Name keys that mean the same artist, to compare albums across sources.
+    pub artist_classes: HashMap<String, String>,
+    pub artist_links: crate::identity::Links,
+    /// Artists opened from outside the Library: the same artist found by name in the other source, under each id.
+    pub artist_lookup: HashMap<u64, Vec<Artist>>,
+    pub artist_lookup_started: HashSet<u64>,
+    /// Artists whose search for a twin has finished (found or not).
+    pub artist_lookup_done: HashSet<u64>,
+    /// The artist marked by hand to be merged with another one.
+    pub merge_pick: Option<Artist>,
+    /// The artist page of a merged artist (what its sources know, joined), by page id.
+    pub artist_merged: HashMap<u64, ((usize, usize), crate::tidal::ArtistPage)>,
+    /// Tracks explicitly saved into Abyss (`saved-tracks.json`, e.g. YT video tracks).
+    pub saved_tracks: crate::overlay::SavedTracks,
+    /// Per-track metadata overrides (`metadata-overrides.json`).
+    pub metadata_overrides: crate::overlay::MetadataOverrides,
+    /// Un-overridden source snapshots seen during this session so "Edit info…" diffs accurately and Reset restores cleanly.
+    pub raw_tracks: HashMap<u64, Track>,
+    /// Un-overridden album snapshots seen during this session so "Edit album…" diffs accurately and Reset restores cleanly.
+    pub raw_albums: HashMap<u64, Album>,
+    /// Custom (virtual) artist metadata persisted in `custom-artists.json`.
+    pub custom_artists: crate::overlay::CustomArtists,
+    /// Maps track id -> virtual album id for saved tracks grouped into virtual albums.
+    pub virtual_album_map: HashMap<u64, u64>,
+    /// Virtual album ids currently inserted into `self.albums` so stale ones are pruned on rebuild.
+    pub virtual_album_ids: HashSet<u64>,
+    /// Virtual artist ids currently inserted into `self.artists` so stale ones are pruned on rebuild.
+    pub virtual_artist_ids: HashSet<u64>,
+    /// Canonical normalized artist key -> virtual artist id for "View artist" resolution.
+    pub virtual_artist_key_to_id: HashMap<String, u64>,
+    /// Active form state for `Dialog::EditInfo`.
+    pub edit_draft: crate::overlay::OverrideDraft,
+    /// Preview proposal from "Clean title" inside `Dialog::EditInfo` (never applied silently).
+    pub edit_clean_preview: Option<crate::overlay::CleanedTitle>,
+    /// Active form state for `Dialog::MakeAlbum`.
+    pub make_album_title: String,
+    pub make_album_artist: String,
+    pub make_album_year: String,
+    pub make_album_cover: String,
+    /// Active form state for `Dialog::EditAlbum`.
+    pub edit_album_draft: crate::overlay::AlbumOverrideDraft,
+    /// Active form state for `Dialog::EditArtist`.
+    pub edit_artist_name: String,
+    pub edit_artist_image: String,
+    pub edit_artist_aliases: String,
+    /// Active form state for `Dialog::NewEmptyAlbum`.
+    pub empty_album_title: String,
+    pub empty_album_year: String,
+    pub empty_album_cover: String,
+    /// Active state for `Dialog::PickTracksForAlbum`.
+    pub picker_query: String,
+    pub picker_selected: HashSet<u64>,
+    /// Active form state for `Dialog::MoveAlbumToArtist`.
+    pub move_album_artist: String,
     pub scrobbler: crate::scrobble::Scrobbler,
     pub scrobble_tracker: crate::scrobble::tracker::Tracker,
     lastfm_tick: Instant,
@@ -365,6 +532,7 @@ pub struct App {
     pub discord: crate::discord::Discord,
     media: Option<playback::Media>,
     pub replay_period: crate::shared::replay::Period,
+    pub replay_source_filter: Option<crate::tidal::Source>,
     pub replay_all_tracks: bool,
     replay_cache: std::cell::RefCell<Option<(replay::CacheKey, std::rc::Rc<crate::shared::replay::Stats>)>>,
     pub eq_meter: crate::shared::eqmeter::Meter,
@@ -513,6 +681,7 @@ pub enum Message {
     ToggleShuffle,
     CycleRepeat,
     PlayTracks(Arc<Vec<Track>>, usize),
+    PlayFromSource(Track),
     /// A row of a list: play that list from it.
     PlayFrom(rows::Source, usize),
     /// A list's Play button: from the start, in order.
@@ -542,13 +711,58 @@ pub enum Message {
     CloseCover,
     OpenInfo(info::InfoTarget),
     AlbumToPlaylist(u64, String),
+    PlaylistToPlaylist(Playlist, String),
     QueueAlbum(u64, bool),
+    QueuePlaylist(Playlist, bool),
+    ShufflePlaylist(Playlist),
+    QueueTracks(Vec<Track>, bool),
     CloseInfo,
 
     // Collection.
     ToggleFavorite(Track),
+    ToggleLibraryTrack(Track, bool),
+    ToggleSavedTrack(Track, bool),
+    OpenEditInfo(Track),
+    EditInfoField(u8, String),
+    EditInfoClean,
+    EditInfoApplyClean,
+    EditInfoDismissClean,
+    EditInfoChooseCover,
+    EditInfoReset,
+    OpenMakeAlbum,
+    MakeAlbumField(u8, String),
+    MakeAlbumChooseCover,
+    OpenEditAlbum(Album),
+    EditAlbumField(u8, String),
+    EditAlbumChooseCover,
+    EditAlbumConfirmMerge,
+    EditAlbumReset,
+    OpenEditArtist(u64),
+    EditArtistField(u8, String),
+    EditArtistChooseImage,
+    PromptDeleteCustomArtist,
+    OpenNewEmptyAlbum(String),
+    EmptyAlbumField(u8, String),
+    EmptyAlbumChooseCover,
+    OpenTrackPicker(TrackPickerTarget),
+    TrackPickerQuery(String),
+    TrackPickerToggle(u64),
+    RemoveTrackFromVirtualAlbum(u64, u64),
+    MoveVirtualAlbumTrack(u64, usize, usize),
+    OpenMoveAlbumToArtist(u64),
+    MoveAlbumArtistInput(String),
+    MoveAlbumConfirmMerge,
     ToggleFavoriteAlbum(Album),
     ToggleFavoriteArtist(Artist),
+    /// Mark an artist to be merged by hand with another one.
+    MergeArtistMark(Artist),
+    MergeAlbumMark(Album),
+    MergeAlbumWith(Album),
+    SeparateAlbum(Album),
+    SetSourcePriority(&'static str),
+    MergeArtistWith(Artist),
+    /// Undo the merge of an artist's sources.
+    SeparateArtist(Artist),
     SetRating(u64, u8),
     SetAlbumRating(u64, u8),
     AddToPlaylist(String, Vec<Track>),
@@ -567,6 +781,8 @@ pub enum Message {
 
     // Settings.
     SettingsTab(usize),
+    OpenSettingsTab(usize),
+    TidalRefreshLibrary,
     SetQuality(Quality),
     ToggleSetting(&'static str),
     SetLight(bool),
@@ -601,6 +817,15 @@ pub enum Message {
     SetMotion(u8),
     /// Ambient motion at the display's refresh rate (true) or 30 fps.
     SetSmooth(bool),
+    YtToggleEnabled,
+    YtSignIn,
+    YtSignOut,
+    YtRefreshLibrary,
+    YtClearData,
+    SyncMixedToYt(String),
+    LibSourceFilter(&'static str),
+    LibMinRating(u8),
+    DeleteStatsRange(crate::history::DeleteRange),
     ToggleAutostart,
     CacheMeasured(u64),
     ClearCache,
@@ -697,21 +922,26 @@ impl App {
                 .unwrap_or_else(|| crate::config::DISCORD_APP_ID.to_string());
             crate::discord::Discord::new(id, s.discord)
         };
-        let history = crate::history::load();
+        let history_res = crate::history::load_with_generation();
         let ratings = crate::ratings::Ratings::load();
-        let storage_unavailable = history.is_err() || ratings.is_err();
-        let history = history.unwrap_or_else(|error| {
+        let storage_unavailable = history_res.is_err() || ratings.is_err();
+        let (history, history_gen) = history_res.unwrap_or_else(|error| {
             log::warn!("No se pudo cargar Replay: {error:#}");
-            Vec::new()
+            (Vec::new(), 0)
         });
         let ratings = ratings.unwrap_or_else(|error| {
             log::warn!("No se pudieron cargar las valoraciones: {error:#}");
             Default::default()
         });
         let signed_in = s.signed_in() && s.preferred_service != "local";
+        let ytmusic_enabled = s.ytmusic_enabled;
+        let ytmusic = crate::ytmusic::YtMusic::new(wake);
+        let providers = crate::providers::ProviderRegistry::new(tidal.clone(), ytmusic.clone());
         let mut app = App {
             window: None,
             tidal,
+            ytmusic,
+            providers,
             data_epoch: 0,
             player,
             events,
@@ -738,8 +968,10 @@ impl App {
             albums: HashMap::new(),
             playlists: HashMap::new(),
             artists: HashMap::new(),
+            profiles: HashMap::new(),
             mixes: HashMap::new(),
             search: HashMap::new(),
+            yt_search: HashMap::new(),
             search_query: String::new(),
             search_open: false,
             search_gen: 0,
@@ -747,8 +979,19 @@ impl App {
             fav_albums: Load::Idle,
             fav_artists: Load::Idle,
             my_playlists: Load::Idle,
+            yt_tracks: Load::Idle,
+            yt_albums: Load::Idle,
+            yt_artists: Load::Idle,
+            yt_playlists: Load::Idle,
+            yt_just_created_playlists: HashSet::new(),
+            mixed_playlists: crate::mixed_playlists::load(),
+            lib_source_filter: s.lib_source_filter.clone(),
+            lib_min_rating: 0,
             my_mixes: Load::Idle,
             fav_ids: HashSet::new(),
+            yt_like_ids: HashSet::new(),
+            yt_album_ids: HashSet::new(),
+            yt_artist_ids: HashSet::new(),
             fav_album_ids: HashSet::new(),
             fav_artist_ids: HashSet::new(),
             lyrics: HashMap::new(),
@@ -798,6 +1041,7 @@ impl App {
             maximized: false,
             hwnd: None,
             ctrl_held: false,
+            shift_held: false,
             active_at: Instant::now(),
             side_resize: None,
             queue_scroll: 0.0,
@@ -837,7 +1081,7 @@ impl App {
             page_view_h: 600.0,
             recents: crate::recents::load(),
             history,
-            recorder: Default::default(),
+            recorder: crate::history::Recorder::with_generation(history_gen),
             history_tick: Instant::now(),
             local_tracks: crate::local::load().unwrap_or_else(|error| {
                 log::warn!("No se pudo cargar la biblioteca local: {error:#}");
@@ -856,6 +1100,49 @@ impl App {
             dropped: Vec::new(),
             lib_albums: Vec::new(),
             lib_artists: Vec::new(),
+            lib_artists_raw: Vec::new(),
+            lib_artist_groups: Vec::new(),
+            lib_album_groups: Vec::new(),
+            lib_track_twins: HashMap::new(),
+            album_pick: None,
+            yt_shapes: crate::identity::load_shapes(),
+            shape_inflight: None,
+            shape_failed: HashSet::new(),
+            artist_classes: HashMap::new(),
+            artist_links: {
+                crate::identity::set_priority(&s.source_priority);
+                crate::identity::Links::load()
+            },
+            artist_lookup: crate::identity::load_twins(&crate::identity::Links::load()),
+            artist_lookup_started: HashSet::new(),
+            artist_lookup_done: HashSet::new(),
+            merge_pick: None,
+            artist_merged: HashMap::new(),
+            saved_tracks: crate::overlay::SavedTracks::load(),
+            metadata_overrides: crate::overlay::MetadataOverrides::load(),
+            raw_tracks: HashMap::new(),
+            raw_albums: HashMap::new(),
+            custom_artists: crate::overlay::CustomArtists::load(),
+            virtual_album_map: HashMap::new(),
+            virtual_album_ids: HashSet::new(),
+            virtual_artist_ids: HashSet::new(),
+            virtual_artist_key_to_id: HashMap::new(),
+            edit_draft: crate::overlay::OverrideDraft::default(),
+            edit_clean_preview: None,
+            make_album_title: String::new(),
+            make_album_artist: String::new(),
+            make_album_year: String::new(),
+            make_album_cover: String::new(),
+            edit_album_draft: crate::overlay::AlbumOverrideDraft::default(),
+            edit_artist_name: String::new(),
+            edit_artist_image: String::new(),
+            edit_artist_aliases: String::new(),
+            empty_album_title: String::new(),
+            empty_album_year: String::new(),
+            empty_album_cover: String::new(),
+            picker_query: String::new(),
+            picker_selected: HashSet::new(),
+            move_album_artist: String::new(),
             scrobbler: crate::scrobble::Scrobbler::spawn(crate::config::config_dir()),
             scrobble_tracker: Default::default(),
             lastfm_tick: Instant::now(),
@@ -863,6 +1150,7 @@ impl App {
             discord,
             media: None,
             replay_period: Default::default(),
+            replay_source_filter: None,
             replay_all_tracks: false,
             replay_cache: Default::default(),
             eq_meter: Default::default(),
@@ -879,10 +1167,13 @@ impl App {
         if storage_unavailable {
             app.notify_toast(crate::i18n::t("storage.partial_load_warning"));
         }
+        if !app.saved_tracks.tracks.is_empty() || !app.custom_artists.artists.is_empty() || !app.metadata_overrides.albums.is_empty() {
+            app.rebuild_library();
+        }
         // Read the saved queue off the UI thread: checking that local files still
         // exist can stall for seconds on an unplugged drive or a sleeping share.
         let signed_in = app.signed_in;
-        tasks.push(Task::perform(blocking(move || crate::queue_store::load(signed_in)), |saved| {
+        tasks.push(Task::perform(blocking(move || crate::queue_store::load_for(signed_in, ytmusic_enabled)), |saved| {
             Message::Done(Callback::new(move |app: &mut App| {
                 app.queue_restoring = false;
                 let Some(saved) = saved else { return Task::none() };
@@ -890,8 +1181,10 @@ impl App {
                 if !app.queue.is_empty() || app.now.is_some() {
                     return Task::none();
                 }
-                let count = saved.tracks.len();
-                app.queue = saved.tracks.into_iter().map(|track| QItem { uid: 0, track }).collect();
+                let mut saved_tracks = saved.tracks;
+                app.apply_overrides_to_tracks(&mut saved_tracks);
+                let count = saved_tracks.len();
+                app.queue = saved_tracks.into_iter().map(|track| QItem { uid: 0, track }).collect();
                 for i in 0..app.queue.len() {
                     app.queue[i].uid = app.new_uid();
                 }
@@ -913,9 +1206,6 @@ impl App {
         if app.signed_in {
             tasks.push(app.after_login());
         }
-        if s.preferred_service == "local" {
-            app.page = Page::MyTracks;
-        }
         // The welcome guide shows once: it counts as seen as soon as it appears.
         if app.welcome_step.is_some() {
             let mut s = app.settings.lock();
@@ -925,6 +1215,10 @@ impl App {
         app.local_changed();
         app.lastfm_apply();
         app.eq_start();
+        app.ytmusic.set_keep_ready(s.ytmusic_keep_ready);
+        if s.ytmusic_enabled && s.ytmusic_signed_in {
+            tasks.push(app.load_yt_library());
+        }
         tasks.push(app.rescan_local_folders());
         tasks.push(app.load_page_data());
         tasks.push(app.demo_from_env());
@@ -1075,6 +1369,8 @@ impl App {
                     tasks.push(self.import_local_paths(paths));
                 }
                 self.cache_lyrics_doc();
+                self.cache_artist_merged();
+                tasks.push(self.next_album_shape());
                 Task::batch(tasks)
             }
             Message::Frame => {
@@ -1092,11 +1388,14 @@ impl App {
             Message::Done(cb) => {
                 let task = cb.run(self);
                 self.cache_lyrics_doc();
-                task
+                self.cache_artist_merged();
+                self.learn_album_shapes();
+                Task::batch([task, self.next_album_shape()])
             }
             Message::WindowOpened(id, size) => {
                 self.window = Some(id);
                 self.viewport = size;
+                self.refit();
                 let media = window::run(id, |w| {
                     use raw_window_handle::RawWindowHandle;
                     let hwnd = match w.window_handle().ok().map(|h| h.as_raw()) {
@@ -1150,6 +1449,7 @@ impl App {
                 }
                 self.flush_history();
                 self.save_queue(true);
+                self.ytmusic.shutdown();
                 crate::local::flush_index(Duration::from_secs(5));
                 iced::exit()
             }
@@ -1164,13 +1464,15 @@ impl App {
             Message::Chrome(msg) => self.chrome_update(msg),
             Message::Modifiers(mods) => {
                 self.ctrl_held = mods.control();
+                self.shift_held = mods.shift();
                 Task::none()
             }
             // Alt+Tab in the middle of a drag: Windows takes the mouse capture
             // and the release never arrives. Let go of everything held, as a
-            // release would (Ctrl, a slider, the side panel's edge, a row).
+            // release would (Ctrl, Shift, a slider, the side panel's edge, a row).
             Message::Unfocused => {
                 self.ctrl_held = false;
+                self.shift_held = false;
                 let slider = match self.drag {
                     Some(Drag::Progress) => self.update_more(Message::ProgressRelease),
                     Some(Drag::Volume) => self.update_more(Message::VolumeRelease),
@@ -1421,17 +1723,25 @@ impl App {
         root
     }
 
+    /// True when at least one music source is active (TIDAL, YouTube Music, or local files).
+    pub fn has_any_source(&self) -> bool {
+        if self.signed_in {
+            return true;
+        }
+        let s = self.settings.lock();
+        s.ytmusic_enabled
+            || s.preferred_service == "local"
+            || !self.local_tracks.is_empty()
+            || !self.mixed_playlists.is_empty()
+            || !self.saved_tracks.tracks.is_empty()
+    }
+
     fn view_root(&self) -> Element<'_, Message> {
         if self.welcome_step.is_some() {
             let screen = chrome::caption_strip(self, perf::probe("welcome", pages::welcome(self)));
             return self.with_overlays(screen);
         }
-        let offline_ok = match &self.page {
-            Page::MyTracks | Page::MyAlbums | Page::MyArtists | Page::Settings | Page::Search(_) => true,
-            Page::Album(id) | Page::Artist(id) => crate::local::is_local_id(*id),
-            _ => false,
-        };
-        if !self.signed_in && !offline_ok {
+        if !self.has_any_source() && !matches!(self.page, Page::Settings) {
             let screen = chrome::caption_strip(self, perf::probe("login", pages::login_screen(self)));
             return self.with_overlays(screen);
         }
@@ -1454,13 +1764,8 @@ impl App {
                 ..Default::default()
             });
         let body = row![]
-            .push(self.signed_in.then(|| perf::probe("sidebar", sidebar::view(self, false))))
-            .push(container(panel).padding(iced::Padding {
-                top: gap,
-                right: gap,
-                bottom: gap,
-                left: if self.signed_in { 0.0 } else { gap },
-            }))
+            .push(perf::probe("sidebar", sidebar::view(self, false)))
+            .push(container(panel).padding(iced::Padding { top: gap, right: gap, bottom: gap, left: 0.0 }))
             .height(Length::Fill);
         let bar = container(container(perf::probe("player_bar", player_bar::view(self))).clip(true).style(|_| container::Style {
             border: iced::Border { color: theme::divider(), width: 1.0, radius: theme::PANEL_R.into() },
@@ -1691,6 +1996,7 @@ fn message_kind(message: &Message) -> String {
         Message::Key(..) => "Key".into(),
         Message::Swipe(_) => "Swipe".into(),
         Message::PlayTracks(..) => "PlayTracks".into(),
+        Message::PlayFromSource(..) => "PlayFromSource".into(),
         Message::PlayShuffled(_) => "PlayShuffled".into(),
         Message::AddToPlaylist(..) => "AddToPlaylist".into(),
         Message::OpenMenu(_) => "OpenMenu".into(),
@@ -1765,13 +2071,16 @@ impl App {
             return;
         }
         let pages: Vec<&Page> = std::iter::once(&self.page).chain(&self.back).chain(&self.forward).collect();
-        let mut album_ids: HashSet<u64> = pages.iter().filter_map(|p| if let Page::Album(id) = p { Some(*id) } else { None }).collect();
+        let mut album_ids: HashSet<u64> =
+            pages.iter().filter_map(|p| if let Page::Album(id) = p { Some(id.to_u64()) } else { None }).collect();
         album_ids.extend(self.expanded_album);
         album_ids.extend(self.now.as_ref().and_then(|n| n.track.album.as_ref()).map(|a| a.id));
         if let Some(info::InfoTarget::Album(a)) = &self.info_panel {
             album_ids.insert(a.id);
         }
-        let artist_ids: HashSet<u64> = pages.iter().filter_map(|p| if let Page::Artist(id) = p { Some(*id) } else { None }).collect();
+        let artist_ids: HashSet<u64> =
+            pages.iter().filter_map(|p| if let Page::Artist(id) = p { Some(id.to_u64()) } else { None }).collect();
+        let profile_ids: HashSet<&ItemId> = pages.iter().filter_map(|p| if let Page::Profile(id) = p { Some(id) } else { None }).collect();
         let playlist_ids: HashSet<&str> =
             pages.iter().filter_map(|p| if let Page::Playlist(u) = p { Some(u.as_str()) } else { None }).collect();
         let mix_ids: HashSet<&str> = pages.iter().filter_map(|p| if let Page::Mix(m) = p { Some(m.as_str()) } else { None }).collect();
@@ -1789,14 +2098,21 @@ impl App {
         if let Some(info::InfoTarget::Song(t)) = &self.info_panel {
             track_ids.insert(t.id);
         }
+        // A merged artist keeps the pages of all its sources.
+        let mut artist_ids = artist_ids;
+        for id in artist_ids.clone() {
+            artist_ids.extend(self.artist_members(id).iter().map(|m| m.id));
+        }
         let (albums, artists) = (&album_ids, &artist_ids);
         trim(&mut self.albums, |id| albums.contains(id));
         trim(&mut self.album_extra, |id| albums.contains(id));
         trim(&mut self.artists, |id| artists.contains(id));
+        trim(&mut self.profiles, |id| profile_ids.contains(id));
         trim(&mut self.playlists, |u| playlist_ids.contains(u.as_str()));
         trim(&mut self.mixes, |m| mix_ids.contains(m.as_str()));
         trim(&mut self.browse, |b| browse_ids.contains(b.as_str()));
         trim(&mut self.search, |q| queries.contains(q.as_str()));
+        trim(&mut self.yt_search, |q| queries.contains(q.as_str()));
         let tracks = &track_ids;
         trim(&mut self.lyrics, |id| tracks.contains(id));
         self.lyrics_docs.retain(|id, _| tracks.contains(id) || self.lyrics.contains_key(id));

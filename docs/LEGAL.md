@@ -167,6 +167,30 @@ weak-copyleft licences. There is no GPL/AGPL code. Obligations that apply to
 therefore needs network access and trusts that host. Use
 `--no-default-features --features ui-iced` to build without it.
 
+### R9 - Unofficial YouTube Music integration - **High** [lawyer]
+
+**Where:** `src/ytmusic/` (`webview_win.rs`, `bridge.js`, `mod.rs`, `api.rs`).
+
+**Evidence:** When the user enables the optional YouTube Music source in Settings,
+Abyss hosts a hidden Microsoft Edge WebView2 instance pointed at `music.youtube.com`,
+injects a small JavaScript bridge (`bridge.js`) to drive the official web player
+and call undocumented InnerTube web endpoints (`/youtubei/v1/search`, `browse`,
+`like/like`, `playlist/create`, `browse/edit_playlist`) using the signed-in
+browser session's own cookies (`SAPISIDHASH`).
+
+**Why it matters:** Automated or third-party control of `music.youtube.com` and
+use of undocumented InnerTube endpoints are not approved by Google/YouTube and
+may breach YouTube's Terms of Service. Google could restrict or suspend accounts
+or change the web page / API at any time, breaking the integration.
+
+**Mitigations in code:**
+- Off by default (`ytmusic_enabled = false`); WebView2 is never created unless the
+  user turns it on and uses it, and is destroyed automatically after idle.
+- Abyss does not block ads, does not strip or bypass DRM, does not download or
+  cache YouTube audio streams to disk, and never asks for or stores a Google password.
+- Settings and `README.md` advise using a **secondary Google account** and using
+  the feature at your own risk. See [YTMUSIC.md](YTMUSIC.md).
+
 ## Questions for a lawyer
 
 1. In the target jurisdictions, does signing in with another vendor's OAuth

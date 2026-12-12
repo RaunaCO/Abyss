@@ -2,8 +2,8 @@
 
 <h1 align="center">Abyss</h1>
 
-<p align="center"><b>A fast, native music player for Windows: your TIDAL account and your own files, in Hi-Res.</b><br>
-Bit-perfect output, synced lyrics and a calm, glassy interface. One small app written in Rust. No Electron, no web view.</p>
+<p align="center"><b>A fast, native music player for Windows: your TIDAL account, local files, and optional YouTube Music.</b><br>
+Bit-perfect output, synced lyrics and a calm, glassy interface. 100% native Iced/wgpu UI written in Rust — no Electron. Optional YouTube Music plays in a hidden WebView2 created only while it is used.</p>
 
 <p align="center">
   <a href="https://github.com/RaunaCO/Abyss/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-for%20Windows-FFFFFF?style=for-the-badge&logo=windows&logoColor=0E0E10&labelColor=0E0E10&color=FFFFFF"></a>
@@ -25,7 +25,7 @@ Bit-perfect output, synced lyrics and a calm, glassy interface. One small app wr
 |---|---|
 | **Sound first** | Hi-Res FLAC up to 24-bit / 192 kHz, gapless playback, ReplayGain, sinc resampling and WASAPI exclusive (bit-perfect) output. A parametric and graphic equaliser that leaves the audio untouched when it is flat. |
 | **Light and quick** | One native binary on the GPU. Idle uses under 0.5 % of one CPU core; the animated full-screen view about 6 %. |
-| **Your music, together** | TIDAL favourites and the music files on your PC in one Library, with tag and artwork editing for your own files. |
+| **Your music, together** | TIDAL favourites, local files on your PC, and optional YouTube Music in one Library with a source filter, mixed playlists, and tag/artwork editing for your own files. |
 | **Lyrics that follow** | Synced lyrics that glide with the song, click a line to jump there, with romanization for Japanese, Chinese and Korean. |
 | **Made to be lived in** | Half-star ratings, a listening history (Replay), sleep timer, start with Windows, Last.fm scrobbling, Discord presence, Windows media keys. |
 | **Yours to read** | Free and open source (MIT). No telemetry. Sign-in tokens are encrypted on your PC. |
@@ -50,8 +50,9 @@ Bit-perfect output, synced lyrics and a calm, glassy interface. One small app wr
 ## Install
 
 **What is Abyss?** A music player for Windows. It plays music from your own
-[TIDAL](https://tidal.com) account (TIDAL is a paid music streaming service) and from
-music files on your PC. You can also use it with files only, with no account at all.
+[TIDAL](https://tidal.com) account (a paid streaming service), from YouTube Music
+(optional and unofficial) and from music files on your PC. Use any one of them or all
+together; with files only you need no account at all.
 
 1. Download **Abyss-&lt;version&gt;-win-x64-setup.exe** from the
    [latest release](https://github.com/RaunaCO/Abyss/releases/latest). Only download it
@@ -94,23 +95,27 @@ fingerprint changes.
    download it again.
 </details>
 
-## Is it safe for my TIDAL account?
+## Is it safe for my TIDAL / YouTube Music accounts?
 
-Read this before you sign in with TIDAL.
+Read this before you sign in with TIDAL or enable YouTube Music.
 
-- Abyss is an **independent project**. TIDAL did not make it, does not support it and
-  has not approved it. "TIDAL" is a trademark of its owner. You need your own TIDAL
-  subscription.
-- Abyss has no permission of its own to talk to TIDAL. It signs in using the
-  identifiers that belong to TIDAL's official apps and uses parts of TIDAL's service
-  that are not public. This may break TIDAL's terms of use.
-- **TIDAL could suspend your account** or block Abyss at any time. Nobody can promise
-  that this will not happen. Use Abyss with TIDAL at your own risk.
+- Abyss is an **independent project**. Neither TIDAL nor Google/YouTube made it,
+  supports it, or has approved it. "TIDAL" and "YouTube Music" are trademarks of
+  their respective owners.
+- **TIDAL**: Abyss has no permission of its own to talk to TIDAL. It signs in using
+  the identifiers that belong to TIDAL's official apps and uses parts of TIDAL's
+  service that are not public. This may break TIDAL's terms of use. **TIDAL could
+  suspend your account** or block Abyss at any time.
+- **YouTube Music (optional, off by default)**: when enabled in Settings, Abyss
+  hosts a hidden, on-demand Microsoft Edge WebView2 session on `music.youtube.com`
+  (destroyed automatically after idle; zero cost when disabled or unused) and calls
+  undocumented InnerTube web endpoints. This is unofficial and may breach YouTube's
+  Terms of Service. **Use a secondary Google account** if you choose to sign in,
+  and use it at your own risk. See [docs/YTMUSIC.md](docs/YTMUSIC.md).
 - If you only play your own files, none of this applies to you: no account is used.
-- Abyss refuses protected (DRM) streams and never saves TIDAL audio to disk.
+- Abyss refuses protected (DRM) streams and never saves TIDAL or YouTube Music audio to disk.
 
-[docs/LEGAL.md](docs/LEGAL.md) lists the known legal risks (R1 and R2 describe the
-identifiers and the non-public endpoints). It is not legal advice.
+[docs/LEGAL.md](docs/LEGAL.md) lists the known legal risks (R1, R2, and R9). It is not legal advice.
 
 ## Features
 
@@ -123,14 +128,23 @@ identifiers and the non-public endpoints). It is not legal advice.
 - **Equalizer**: a parametric filter chain like Equalizer APO (peaking, shelves, high and
   low pass, pre-amp) or graphic bars, applied in the output so it works in exclusive mode
   too. With no filters, or filters that do nothing, the audio is not processed at all.
-- **Library**: Home, Explore, genres, mixes, playlists (create, edit, reorder), albums,
-  tracks and artists, sorting everywhere, albums that unfold inline in the collection.
+- **Library & mixed playlists**: Home, Explore, genres, mixes, TIDAL/YouTube Music/Abyss
+  mixed playlists (combining TIDAL, local, and YouTube Music tracks in one playlist with
+  optional write-back of YT tracks to YT Music), albums, tracks and artists with a
+  unified source filter, sorting everywhere, and inline album expansion.
+- **YouTube Music (optional)**: search songs and albums, browse albums/artists/playlists,
+  sign in once to merge your YouTube Music library, and play seamlessly alongside TIDAL
+  and local tracks with automatic WASAPI exclusive hand-off ([docs/YTMUSIC.md](docs/YTMUSIC.md)).
 - **Now Playing**: a full-window view over the cover's own colours, synced lyrics that
   glide (click to seek, sync offset; TIDAL first, optionally LRCLIB / NetEase /
   lyrics.ovh), romaji / pinyin / Korean romanization, and tabs for credits, similar
   tracks and the queue.
-- **Ratings and Replay**: 0 to 5 stars in half steps for tracks and albums, and a
-  listening history with your top tracks, albums and artists. Both stay on your PC.
+- **Ratings and Replay**: 0 to 5 stars in half steps for tracks and albums, shared by
+  the same music in different sources, and a listening history of every source with your
+  top tracks, albums and artists. Delete it by period, or stop recording. Both stay on
+  your PC.
+- **People and playlists**: open a playlist's author to see their public playlists, or
+  paste a TIDAL or YouTube Music profile or playlist link into Search.
 - **Local files**: FLAC, MP3, WAV, AIFF, Ogg Vorbis and M4A (AAC or ALAC), with tag and
   artwork editing ([docs/LOCAL-FILES.md](docs/LOCAL-FILES.md)).
 - **Settings**: dark and light themes, any accent colour, interface zoom, animations
@@ -170,6 +184,10 @@ raw numbers in [docs/MIGRATION-ICED.md](docs/MIGRATION-ICED.md)).
 | Memory (full screen, local FLAC) | under 800 MB | 188 MB working set |
 | Memory growth | bounded | byte-limited image caches, bounded audio buffer |
 
+These figures are without YouTube Music. While it plays, its WebView2 adds about 650 MB
+and a few percent of one core; when it is off or closed it adds nothing
+([docs/YTMUSIC.md](docs/YTMUSIC.md)).
+
 ## Build from source
 
 Requirements: Windows 10/11, Rust (stable, MSVC toolchain) and the Visual Studio Build
@@ -186,14 +204,17 @@ choose another). Build without the ~46 MiB Japanese dictionary (kanji then stay
 unromanized): `cargo build --release --no-default-features --features ui-iced`.
 `scripts/package.ps1 -Installer` builds the installer (Inno Setup 6).
 
-On first launch choose *Log in*: Abyss uses TIDAL's device-code flow and you authorise
-it in your browser. Tokens are stored in `%APPDATA%\abyss\settings.json`, encrypted with
-Windows DPAPI for your user account ([docs/SECURITY.md](docs/SECURITY.md)). Every host
-Abyss contacts is listed in [docs/PRIVACY.md](docs/PRIVACY.md).
+On first launch choose a source. For TIDAL, Abyss uses the device-code flow and you
+authorise it in your browser; the tokens are stored in `%APPDATA%\abyss\settings.json`,
+encrypted with Windows DPAPI for your user account. For YouTube Music you sign in on
+Google's own page inside a separate window; Abyss never sees your password
+([docs/SECURITY.md](docs/SECURITY.md)). Every host Abyss contacts is listed in
+[docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) · [Audio pipeline](docs/AUDIO.md) · [Lyrics](docs/LYRICS.md)
+- [YouTube Music](docs/YTMUSIC.md) · [Local files](docs/LOCAL-FILES.md)
 - [Configuration and diagnostics](docs/CONFIGURATION.md) · [Development guide](docs/DEVELOPMENT.md)
 - [Security](docs/SECURITY.md) · [Privacy](docs/PRIVACY.md) · [Performance](docs/PERFORMANCE.md)
 - [Dependencies and licences](docs/DEPENDENCIES.md) · [Legal notes and risks](docs/LEGAL.md)

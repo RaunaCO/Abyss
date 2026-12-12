@@ -354,7 +354,7 @@ fn catalog_shots_session_and_states() {
             app.welcome_step = None;
             app.signed_in = true;
             app.albums.insert(999, Load::Failed("HTTP 503: the service is unavailable".into()));
-            drop(app.update(Message::Navigate(crate::shared::Page::Album(999))));
+            drop(app.update(Message::Navigate(crate::shared::Page::Album(999u64.into()))));
             app.page_at = Instant::now() - Duration::from_secs(2);
             save(&format!("{tag}-failed-album"), size, &settle_with(&mut app, &mut renderer, size, None));
             drop(app.update(Message::Navigate(crate::shared::Page::MyTracks)));
@@ -364,6 +364,7 @@ fn catalog_shots_session_and_states() {
                 Load::Ready(crate::tidal::SearchResults {
                     top: None,
                     tracks: app.lib_tracks[..5].to_vec(),
+                    videos: Vec::new(),
                     albums: Vec::new(),
                     artists: Vec::new(),
                     playlists: Vec::new(),

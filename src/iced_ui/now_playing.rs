@@ -481,9 +481,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         shade: theme::multiply(theme::with_lightness(ambient, 0.42), theme::rgb(0x2a2a2a)),
     };
     let size = cover_size(vw, vh);
-    let local = track.local_path.is_some();
+    let tidal_only = track.is_tidal();
     let id = track.id;
-    let tab = if local && matches!(app.np_tab, NpTab::Credits | NpTab::Similar) { NpTab::Lyrics } else { app.np_tab };
+    let tab = if !tidal_only && matches!(app.np_tab, NpTab::Credits | NpTab::Similar) { NpTab::Lyrics } else { app.np_tab };
     // The text follows the height of the window, but never outgrows its width.
     let lyric_scale = (vh / 900.0).min(vw / 1500.0).clamp(0.55, 2.5);
     let body: Element<'_, Message> = match tab {
@@ -493,8 +493,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         NpTab::Similar => similar_view(app, id),
     };
     let tabs = row![tab_button(app, NpTab::Queue)]
-        .push((!local).then(|| tab_button(app, NpTab::Similar)))
-        .push((!local).then(|| tab_button(app, NpTab::Credits)))
+        .push(tidal_only.then(|| tab_button(app, NpTab::Similar)))
+        .push(tidal_only.then(|| tab_button(app, NpTab::Credits)))
         .push(tab_button(app, NpTab::Lyrics))
         .spacing(6)
         .align_y(Alignment::Center);
@@ -531,6 +531,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .align_x(alignment::Horizontal::Center)
             .width(Length::Fill),
     ]
+    .push(
+        super::widgets::source_badge(track.effective_source())
+            .map(|b| container(b).width(Length::Fill).align_x(alignment::Horizontal::Center)),
+    )
     .spacing(6)
     .width(title_w);
     let controls = container(super::player_bar::controls(app, true, vw))

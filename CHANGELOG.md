@@ -7,10 +7,61 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
+## [Unreleased]
+
 ## [1.9.0]
 
-A polish release: a new identity, settings people expect from a mature player,
-and a project page that shows the app.
+Abyss becomes a player for several sources. TIDAL, YouTube Music (optional) and
+your own files are treated as equals, on top of a new identity and the settings
+people expect from a mature player.
+
+### YouTube Music (optional, off by default)
+
+- Search, album, artist and playlist pages, your library (likes, saved albums,
+  followed artists, playlists), track radio, and playback from the player bar,
+  queue and Windows media keys. Exclusive (bit-perfect) output is released and
+  retaken automatically around it.
+- Create, rename, delete and fill your YouTube Music playlists, and save other
+  people's.
+- It runs in a hidden Microsoft Edge WebView2 that only exists while used. It is
+  suspended after a short pause and closed after a longer one; *Keep YouTube
+  Music ready* (off by default) keeps it suspended for faster starts.
+- It is **unofficial** and may breach YouTube's Terms of Service: use a
+  secondary Google account. See [docs/YTMUSIC.md](docs/YTMUSIC.md).
+
+### Several sources
+
+- One Library with a source filter: the same artist, album or song in several
+  sources appears once, and you choose which source leads or unmerge it.
+- **Mixed playlists** that combine TIDAL, YouTube Music and local tracks, with
+  optional write-back to a YouTube Music playlist.
+- **Settings > Accounts** shows one card per source, each with its own sign-in,
+  sign-out and terms. Signing out of one never stops the others.
+- Save any track into Abyss, edit its title, artist, album or cover without
+  touching your accounts or files, build your own albums and artist pages.
+
+### Playlists, people and statistics
+
+- **Public profiles**: open a playlist's author to see their public playlists,
+  or paste a TIDAL or YouTube Music profile or playlist link into Search.
+- Search shows playlists by people as well as the official ones.
+- Other people's playlists offer **Save** instead of Edit and Delete.
+- Right-click menus for playlists, and real page actions under **More**.
+- **Replay** records every source, shows each one's share and compares with the
+  previous period. **Delete statistics** (last 30 days, this year or everything)
+  and a **Record listening history** switch. Deleting never touches ratings,
+  likes, playlists or Last.fm.
+- Star ratings follow a song or album across sources; rate from the right-click
+  menu and filter the Library by stars.
+
+### Fixes and dependencies
+
+- Titles that wrap to two or three lines no longer push the rating out of the
+  header; context menus no longer clip at the window's right edge.
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650 and -0659). New dependencies
+  for the YouTube Music host: `webview2-com`, `windows` and `windows-core`.
+
+### Identity, interface and settings
 
 - **New logo and icon, in one colour.** Sound going down: five white rounded
   bars hanging from one line, the longest in the middle, on a near-black tile.
@@ -248,6 +299,7 @@ ReplayGain, privacy-first defaults, data export, a fix for seeking back in AAC s
 a set of reliability fixes for large libraries and unplugged drives.
 
 ### Interface
+- Typing a cover as just `local:` no longer stores a cover with no path.
 - **Contrast**: the dimmest text level (timestamps, counts, hints) now meets WCAG AA
   (4.5:1) on every surface it sits on in both themes; it was as low as 3.8:1 on hovered
   and pressed rows. The three text levels stay clearly distinct. A test checks every text

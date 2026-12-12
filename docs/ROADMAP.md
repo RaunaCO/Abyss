@@ -1,5 +1,11 @@
 # Roadmap
 
+## Done (1.9.0)
+Several sources as equals: optional YouTube Music (search, library, playlists, radio),
+merged artists and albums, mixed playlists, per-source accounts, public profiles,
+metadata overlay and virtual albums, statistics for every source with deletion, sleep
+timer, start with Windows, new logo.
+
 ## Done (1.0.0)
 Playback engine, Hi-Res DASH, library (TIDAL and local files together),
 playlist editing, lyrics from several providers, Now Playing and a clean

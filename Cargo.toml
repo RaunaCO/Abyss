@@ -60,6 +60,18 @@ ui-iced = ["dep:iced", "dep:wgpu", "dep:bytemuck", "dep:rfd"]
 wasapi = "0.15"
 # DPAPI for the session tokens (already in the dependency tree via other crates).
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Graphics_Gdi", "Win32_System_Registry"] }
+# Optional on-demand WebView2 host for YouTube Music (reuses windows 0.58 from Cargo.lock).
+webview2-com = "0.33"
+windows-core = "0.58"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 opt-level = 3

@@ -10,6 +10,7 @@ use super::widgets::{self, switch};
 use super::{theme, App, Message};
 use crate::config::Quality;
 
+pub const ACCOUNT_TAB: usize = 4;
 pub const ABOUT_TAB: usize = 5;
 /// Between the groups of a section: twice the 12 px between a group's
 /// heading and its card, so each heading reads with the card under it.
@@ -203,8 +204,8 @@ fn section_summary(tab: usize) -> &'static str {
         "quality_sound_output_and_queue",
         "theme_accent_background_and_scale",
         "track_lists_and_lyrics_reading",
-        "discord_privacy_and_terms",
-        "your_tidal_profile_and_subscription",
+        "integrations.summary",
+        "accounts.summary",
         "version_licenses_and_credits",
         "local.settings_description",
         "eq.tab_description",
@@ -270,7 +271,20 @@ fn settings_chips(app: &App, tab: usize) -> Vec<(String, bool)> {
             }
             chips
         }
-        4 => s.username.clone().filter(|name| !name.trim().is_empty()).map(|name| (name, true)).into_iter().collect(),
+        4 => {
+            let mut chips = Vec::new();
+            for info in app.providers.account_infos(&s) {
+                if info.source == crate::tidal::Source::Local {
+                    if !app.local_tracks.is_empty() {
+                        chips.push((info.display_name.to_string(), false));
+                    }
+                } else if info.signed_in {
+                    let label = info.account_name.unwrap_or_else(|| info.display_name.to_string());
+                    chips.push((label, true));
+                }
+            }
+            chips
+        }
         ABOUT_TAB => vec![(crate::i18n::text("app.version", &[env!("CARGO_PKG_VERSION").to_string()]), false)],
         _ => Vec::new(),
     }
@@ -282,7 +296,7 @@ fn sections() -> [(&'static str, Icon); 8] {
         (crate::i18n::t("appearance"), Icon::Sun),
         (crate::i18n::t("library_and_lyrics"), Icon::Library),
         (crate::i18n::t("privacy"), Icon::Link),
-        (crate::i18n::t("account"), Icon::Artist),
+        (crate::i18n::t("accounts.tab"), Icon::Artist),
         (crate::i18n::t("about"), Icon::Track),
         (crate::i18n::t("local_files"), Icon::Upload),
         (crate::i18n::t("eq.title"), Icon::Stats),
@@ -867,118 +881,230 @@ fn connections(app: &App) -> Element<'_, Message> {
         };
         lastfm.push(setting(crate::i18n::t("lastfm.sync"), Some(crate::i18n::t("lastfm.sync_help").to_string()), sync));
     }
-    let link = |label: &'static str, url: &'static str| setting(label, None, small_button("↗", false, Message::OpenUrl(url.to_string())));
+    let privacy_rows = vec![
+        toggle_row(
+            crate::i18n::t("privacy.record_history"),
+            crate::i18n::t("privacy.record_history_help"),
+            s.record_history,
+            "record_history",
+        ),
+        setting(
+            crate::i18n::t("replay.delete_stats"),
+            Some(crate::i18n::t("replay.delete_stats_help").to_string()),
+            small_button(
+                crate::i18n::t("replay.delete_stats"),
+                false,
+                Message::OpenDialog(super::Dialog::DeleteStats(crate::history::DeleteRange::Last30Days)),
+            ),
+        ),
+    ];
     column![
+        group(Icon::Stats, crate::i18n::t("privacy.statistics_group"), crate::i18n::t("privacy.statistics_desc"), privacy_rows),
         group(Icon::Link, crate::i18n::t("integrations"), "", connect),
         group(Icon::Link, crate::i18n::t("lastfm.title"), crate::i18n::t("lastfm.description"), lastfm),
-        group(
-            Icon::Link,
-            crate::i18n::t("privacy_and_terms"),
-            "",
-            vec![
-                link(crate::i18n::t("terms_and_conditions"), "https://tidal.com/terms"),
-                link(crate::i18n::t("privacy_notice"), "https://tidal.com/privacy")
-            ]
-        ),
     ]
     .spacing(GROUP_GAP)
     .into()
 }
 
+fn provider_avatar<'a>(avatar_url: Option<String>, fallback_label: &str) -> Element<'a, Message> {
+    match avatar_url {
+        Some(url) => widgets::cover(Some(url), 44.0, true),
+        None => {
+            let initial = fallback_label.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+            container(text(initial).size(16).font(widgets::bold()).color(theme::text()))
+                .center(44)
+                .style(|_| container::Style {
+                    background: Some(theme::control().into()),
+                    border: Border { radius: 22.0.into(), ..Default::default() },
+                    ..Default::default()
+                })
+                .into()
+        }
+    }
+}
+
 fn account(app: &App) -> Element<'_, Message> {
-    // As GPUI's `settings_account`: profile card, personal details,
-    // subscription, then security and session.
     let s = app.settings.lock().clone();
-    let service = crate::i18n::t("tidal");
-    let profile_url = "https://tidal.com/profile";
-    let account_url = "https://account.tidal.com";
-    let name =
-        s.username.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| crate::i18n::text("your_account", &[service.to_string()]));
-    let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    let avatar: Element<'_, Message> = match s.user_picture.as_deref() {
-        Some(picture) => widgets::cover(Some(crate::tidal::image_url(picture, 160)), 48.0, true),
-        None => container(text(initial).size(18).font(widgets::bold()).color(theme::text()))
-            .center(48)
-            .style(|_| container::Style {
-                background: Some(theme::control().into()),
-                border: Border { radius: 24.0.into(), ..Default::default() },
-                ..Default::default()
-            })
-            .into(),
-    };
-    let profile_card: Element<'_, Message> = row![
-        avatar,
-        container(widgets::line(name.clone(), 14.0, theme::text())).width(Length::Fill),
-        small_button(crate::i18n::t("edit_profile"), false, Message::OpenUrl(profile_url.into())),
-    ]
-    .spacing(14)
-    .align_y(Alignment::Center)
-    .padding([14.0, ROW_X])
-    .into();
-    let manage = || small_button(crate::i18n::t("manage"), false, Message::OpenUrl(account_url.into()));
-    let personal = vec![
-        setting(crate::i18n::t("name"), None, manage()),
-        setting(
-            crate::i18n::t("email"),
-            Some(s.user_email.clone().unwrap_or_else(|| crate::i18n::t("unavailable").into())),
-            Space::new().into(),
-        ),
-    ];
-    let subscription = vec![
-        setting(crate::i18n::t("current_subscription"), Some(service.to_string()), manage()),
-        setting(crate::i18n::t("username"), Some(name), Space::new().into()),
-    ];
-    let link = |key: &'static str| -> Element<'_, Message> {
-        let arrow = widgets::soft_glyph(Icon::Forward, 14.0, theme::text_secondary());
-        let body = row![row_text(crate::i18n::t(key), None), arrow].spacing(12).align_y(Alignment::Center).padding([10, 16]);
-        let b = button(body).padding(0).width(Length::Fill).style(widgets::still(11.0)).on_press(Message::OpenUrl(account_url.into()));
-        container(super::wash::wash(b, theme::ink(0.05), 11.0)).padding([3, 4]).into()
-    };
-    let session = if app.signed_in {
-        setting(
-            crate::i18n::t("sign_out"),
-            Some(crate::i18n::t("remove_the_session_saved_on_this_computer").to_string()),
-            small_button(crate::i18n::t("sign_out"), true, Message::OpenDialog(super::Dialog::SignOut)),
-        )
-    } else {
-        setting(crate::i18n::t("account"), None, small_button(crate::i18n::t("sign_in_to_tidal"), true, Message::StartLogin))
-    };
-    let more = vec![link("notification_settings"), link("change_password"), session];
-    // Lossless: TIDAL serves FLAC only to sessions signed in on the web (Android client).
-    let mut lossless = vec![setting(
-        crate::i18n::t("lossless.title"),
-        Some(crate::i18n::t("lossless.desc").to_string()),
-        small_button(crate::i18n::t("lossless.start"), true, Message::LosslessStart),
-    )];
-    if app.lossless_login.is_some() {
-        let field = text_input(crate::i18n::t("lossless.paste"), &app.lossless_paste)
-            .on_input(Message::LosslessPaste)
-            .on_submit(Message::LosslessFinish)
-            .padding([8, 10])
-            .size(13)
-            .width(Length::Fill);
-        lossless.push(
-            row![field, small_button(crate::i18n::t("lossless.finish"), true, Message::LosslessFinish)]
-                .spacing(10)
+    let infos = app.providers.account_infos(&s);
+    let mut cards: Vec<Element<'_, Message>> = Vec::new();
+
+    for info in infos {
+        match info.source {
+            crate::tidal::Source::Tidal => {
+                let status_label = if info.signed_in {
+                    crate::i18n::t("accounts.status_connected")
+                } else {
+                    crate::i18n::t("accounts.status_disconnected")
+                };
+                let display = info.account_name.clone().unwrap_or_else(|| status_label.to_string());
+                let avatar = provider_avatar(info.avatar_url.clone(), info.account_name.as_deref().unwrap_or(info.display_name));
+                let mut actions = row![].spacing(8).align_y(Alignment::Center);
+                if info.signed_in {
+                    actions = actions.push(small_button(crate::i18n::t("accounts.sync"), false, Message::TidalRefreshLibrary));
+                    if let Some(url) = info.manage_url {
+                        actions = actions.push(small_button(crate::i18n::t("manage"), false, Message::OpenUrl(url.into())));
+                    }
+                    actions = actions.push(small_button(crate::i18n::t("sign_out"), false, Message::OpenDialog(super::Dialog::SignOut)));
+                } else {
+                    actions = actions.push(small_button(crate::i18n::t("sign_in_to_tidal"), true, Message::StartLogin));
+                }
+                let head: Element<'_, Message> =
+                    row![avatar, container(row_text(display, info.account_subtitle.clone())).width(Length::Fill), actions,]
+                        .spacing(12)
+                        .align_y(Alignment::Center)
+                        .padding([14.0, ROW_X])
+                        .into();
+
+                let mut rows = vec![head];
+                if info.signed_in {
+                    rows.push(setting(
+                        crate::i18n::t("lossless.title"),
+                        Some(crate::i18n::t("lossless.desc").to_string()),
+                        small_button(crate::i18n::t("lossless.start"), false, Message::LosslessStart),
+                    ));
+                    if app.lossless_login.is_some() {
+                        let field = text_input(crate::i18n::t("lossless.paste"), &app.lossless_paste)
+                            .on_input(Message::LosslessPaste)
+                            .on_submit(Message::LosslessFinish)
+                            .padding([8, 10])
+                            .size(13)
+                            .width(Length::Fill);
+                        rows.push(
+                            row![field, small_button(crate::i18n::t("lossless.finish"), true, Message::LosslessFinish)]
+                                .spacing(10)
+                                .align_y(Alignment::Center)
+                                .padding([10.0, ROW_X])
+                                .into(),
+                        );
+                    }
+                    match &app.lossless_status {
+                        Some(Ok(())) => rows.push(setting(crate::i18n::t("lossless.done"), None, Space::new().into())),
+                        Some(Err(e)) => rows.push(setting(crate::i18n::t("lossless.failed"), Some(e.clone()), Space::new().into())),
+                        None => {}
+                    }
+                }
+                if let (Some(terms), Some(privacy)) = (info.terms_url, info.privacy_url) {
+                    rows.push(setting(
+                        crate::i18n::t("privacy_and_terms"),
+                        None,
+                        row![
+                            small_button(crate::i18n::t("terms_and_conditions"), false, Message::OpenUrl(terms.into())),
+                            small_button(crate::i18n::t("privacy_notice"), false, Message::OpenUrl(privacy.into())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ));
+                }
+                cards.push(group(Icon::Artist, info.display_name, status_label, rows));
+            }
+            crate::tidal::Source::YtMusic => {
+                let status_label = if !info.enabled {
+                    crate::i18n::t("accounts.status_disabled")
+                } else if info.signed_in {
+                    crate::i18n::t("accounts.status_connected")
+                } else {
+                    crate::i18n::t("accounts.status_disconnected")
+                };
+                let mut rows = vec![setting(
+                    crate::i18n::t("ytmusic.enable"),
+                    Some(crate::i18n::t("ytmusic.enable_help").to_string()),
+                    switch(s.ytmusic_enabled, Message::YtToggleEnabled),
+                )];
+                if crate::ytmusic::runtime_version().is_none() {
+                    rows.push(setting(
+                        crate::i18n::t("ytmusic.title"),
+                        Some(crate::i18n::t("ytmusic.runtime_missing").to_string()),
+                        small_button(
+                            crate::i18n::t("ytmusic.download_runtime"),
+                            true,
+                            Message::OpenUrl(crate::ytmusic::WEBVIEW2_DOWNLOAD_URL.to_string()),
+                        ),
+                    ));
+                } else if info.enabled {
+                    let display = info.account_name.clone().unwrap_or_else(|| status_label.to_string());
+                    let avatar = provider_avatar(info.avatar_url.clone(), info.account_name.as_deref().unwrap_or(info.display_name));
+                    let mut actions = row![].spacing(8).align_y(Alignment::Center);
+                    if info.signed_in {
+                        actions = actions.push(small_button(crate::i18n::t("ytmusic.sync"), false, Message::YtRefreshLibrary));
+                        if let Some(url) = info.manage_url {
+                            actions = actions.push(small_button(crate::i18n::t("manage"), false, Message::OpenUrl(url.into())));
+                        }
+                        actions = actions.push(small_button(crate::i18n::t("ytmusic.sign_out"), false, Message::YtSignOut));
+                    } else {
+                        actions = actions.push(small_button(crate::i18n::t("ytmusic.sign_in"), true, Message::YtSignIn));
+                    }
+                    rows.push(
+                        row![avatar, container(row_text(display, None)).width(Length::Fill), actions]
+                            .spacing(12)
+                            .align_y(Alignment::Center)
+                            .padding([14.0, ROW_X])
+                            .into(),
+                    );
+                    rows.push(toggle_row(
+                        crate::i18n::t("ytmusic.keep_ready"),
+                        crate::i18n::t("ytmusic.keep_ready_help"),
+                        s.ytmusic_keep_ready,
+                        "ytmusic_keep_ready",
+                    ));
+                    rows.push(setting(
+                        crate::i18n::t("ytmusic.clear_data"),
+                        Some(crate::i18n::t("ytmusic.clear_data_help").to_string()),
+                        small_button(crate::i18n::t("ytmusic.clear_data"), false, Message::YtClearData),
+                    ));
+                }
+                if let (Some(terms), Some(privacy)) = (info.terms_url, info.privacy_url) {
+                    rows.push(setting(
+                        crate::i18n::t("privacy_and_terms"),
+                        None,
+                        row![
+                            small_button(crate::i18n::t("terms_and_conditions"), false, Message::OpenUrl(terms.into())),
+                            small_button(crate::i18n::t("privacy_notice"), false, Message::OpenUrl(privacy.into())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    ));
+                }
+                cards.push(group(Icon::Link, info.display_name, crate::i18n::t("ytmusic.description"), rows));
+            }
+            crate::tidal::Source::Local => {
+                let folder_count = crate::local::folders().len();
+                let summary = crate::i18n::text("accounts.local_summary", &[folder_count.to_string(), app.local_tracks.len().to_string()]);
+                let actions = row![
+                    small_button(crate::i18n::t("add_music_folder"), false, Message::ChooseLocal(true)),
+                    small_button(crate::i18n::t("local.manage_folders"), false, Message::SettingsTab(LOCAL_TAB)),
+                ]
+                .spacing(8)
                 .align_y(Alignment::Center)
-                .padding([10.0, ROW_X])
-                .into(),
-        );
+                .into();
+                let rows = vec![setting(crate::i18n::t("local_files"), Some(summary), actions)];
+                cards.push(group(Icon::Upload, info.display_name, crate::i18n::t("local.settings_description"), rows));
+            }
+        }
     }
-    match &app.lossless_status {
-        Some(Ok(())) => lossless.push(setting(crate::i18n::t("lossless.done"), None, Space::new().into())),
-        Some(Err(e)) => lossless.push(setting(crate::i18n::t("lossless.failed"), Some(e.clone()), Space::new().into())),
-        None => {}
-    }
-    column![
-        group(Icon::Artist, crate::i18n::t("profile"), "", vec![profile_card]),
-        group(Icon::Edit, crate::i18n::t("personal_details"), crate::i18n::t("your_tidal_account_information"), personal),
-        group(Icon::Settings, crate::i18n::t("subscription"), "", subscription),
-        group(Icon::Settings, crate::i18n::t("lossless.group"), "", lossless),
-        group(Icon::SignOut, crate::i18n::t("security_and_session"), "", more),
-    ]
-    .spacing(GROUP_GAP)
-    .into()
+
+    // Source priority lives with the accounts.
+    let lead = s.source_priority.as_str();
+    let priority_choices: Vec<(String, bool, Message)> = app
+        .providers
+        .priority_options()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (id, label))| {
+            let selected = if idx == 0 { app.providers.by_id(lead).is_none_or(|p| p.id() == id) } else { lead == id };
+            (label.to_string(), selected, Message::SetSourcePriority(id))
+        })
+        .collect();
+    cards.push(group(
+        Icon::Library,
+        crate::i18n::t("priority.title"),
+        crate::i18n::t("priority.desc"),
+        vec![choice_row(crate::i18n::t("priority.title"), crate::i18n::t("priority.desc").to_string(), priority_choices)],
+    ));
+
+    iced::widget::Column::with_children(cards).spacing(GROUP_GAP).into()
 }
 
 fn about(app: &App) -> Element<'_, Message> {

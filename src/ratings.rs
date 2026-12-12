@@ -206,6 +206,42 @@ mod tests {
         assert_eq!(restored.get(7), 0);
         Ok(())
     }
+
+    #[test]
+    fn yt_music_item_ids_round_trip_without_colliding_with_tidal_or_local() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut ratings = Ratings::load_at(dir.path())?;
+        let tidal_id = crate::tidal::ItemId::tidal(7);
+        let local_id = crate::tidal::ItemId::local(crate::local::LOCAL_BIT | 7);
+        let yt_track = crate::tidal::ItemId::yt("IluRBvnYMoY");
+        let yt_album = crate::tidal::ItemId::yt("MPREb_K8qWMWVqXGi");
+        ratings.set_item(&tidal_id, 6)?;
+        ratings.set_item(&local_id, 8)?;
+        ratings.set_item(&yt_track, 10)?;
+        ratings.set_album_item(&yt_album, 9)?;
+
+        let restored = Ratings::load_at(dir.path())?;
+        assert_eq!(restored.get_item(&tidal_id), 6);
+        assert_eq!(restored.get_item(&local_id), 8);
+        assert_eq!(restored.get_item(&yt_track), 10);
+        assert_eq!(restored.get_album_item(&yt_album), 9);
+        Ok(())
+    }
+
+    #[test]
+    fn cross_source_track_twins_share_one_rating() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut ratings = Ratings::load_at(dir.path())?;
+        let tidal_id = 1001u64;
+        let yt_id = crate::tidal::yt_hash_id("IluRBvnYMoY");
+        ratings.set(tidal_id, 9)?;
+        assert_eq!(ratings.get(yt_id), 0);
+        ratings.set_track_aliases(HashMap::from([(yt_id, tidal_id)]));
+        assert_eq!(ratings.get(yt_id), 9, "YT twin shows TIDAL track's rating");
+        assert!(ratings.track_alias_group(yt_id).contains(&tidal_id));
+        assert!(ratings.track_alias_group(yt_id).contains(&yt_id));
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -257,9 +293,11 @@ pub struct Ratings {
     dir: Option<PathBuf>,
     /// The database was read at start; false while the mirror stands in for it.
     from_db: bool,
-    /// TIDAL lists one record under several ids (editions): an album shown
-    /// with one id and rated with another shows that rating (`set_album_aliases`).
+    /// TIDAL lists one record under several ids (editions), and the same track or
+    /// album may exist across sources (TIDAL, YouTube Music, local): aliases let
+    /// every twin show and edit the same star rating.
     album_aliases: HashMap<u64, u64>,
+    track_aliases: HashMap<u64, u64>,
 }
 
 /// How a change was kept.
@@ -333,6 +371,11 @@ impl Ratings {
         Self::load_at(&config_dir())
     }
 
+    #[cfg(test)]
+    pub(crate) fn load_at_for_test(dir: &Path) -> Result<Self> {
+        Self::load_at(dir)
+    }
+
     /// The database first, or the mirror if it cannot be read; then the
     /// journal on top (the newest changes), flushed to the database when it can.
     fn load_at(dir: &Path) -> Result<Self> {
@@ -395,11 +438,42 @@ impl Ratings {
 
     /// Half stars, 0..=10.
     pub fn get(&self, track: u64) -> u8 {
-        self.tracks.get(&track).copied().unwrap_or(0)
+        self.tracks.get(&track).or_else(|| self.track_aliases.get(&track).and_then(|rated| self.tracks.get(rated))).copied().unwrap_or(0)
     }
 
     pub fn get_album(&self, album: u64) -> u8 {
         self.albums.get(&album).or_else(|| self.album_aliases.get(&album).and_then(|rated| self.albums.get(rated))).copied().unwrap_or(0)
+    }
+
+    #[allow(dead_code)]
+    pub fn get_item(&self, item: &crate::tidal::ItemId) -> u8 {
+        self.get(item.to_u64())
+    }
+
+    #[allow(dead_code)]
+    pub fn get_album_item(&self, item: &crate::tidal::ItemId) -> u8 {
+        self.get_album(item.to_u64())
+    }
+
+    /// Whether this track id has its own rating (not one of a twin on another source).
+    pub fn has_own_track_rating(&self, track: u64) -> bool {
+        self.tracks.contains_key(&track)
+    }
+
+    /// All track ids currently aliased to `rated_id` (so updating/clearing updates every source copy).
+    pub fn track_alias_group(&self, id: u64) -> Vec<u64> {
+        let root = self.track_aliases.get(&id).copied().unwrap_or(id);
+        let mut group = vec![root];
+        for (&alias, &target) in &self.track_aliases {
+            if target == root && alias != root {
+                group.push(alias);
+            }
+        }
+        group
+    }
+
+    pub fn set_track_aliases(&mut self, aliases: HashMap<u64, u64>) {
+        self.track_aliases = aliases;
     }
 
     /// Whether this album id has its own rating (not one of another edition).
@@ -407,9 +481,15 @@ impl Ratings {
         self.albums.contains_key(&album)
     }
 
-    /// The rated edition an album id stands for, if any.
-    pub fn album_alias(&self, album: u64) -> Option<u64> {
-        self.album_aliases.get(&album).copied()
+    pub fn album_alias_group(&self, id: u64) -> Vec<u64> {
+        let root = self.album_aliases.get(&id).copied().unwrap_or(id);
+        let mut group = vec![root];
+        for (&alias, &target) in &self.album_aliases {
+            if target == root && alias != root {
+                group.push(alias);
+            }
+        }
+        group
     }
 
     pub fn set_album_aliases(&mut self, aliases: HashMap<u64, u64>) {
@@ -435,6 +515,16 @@ impl Ratings {
     pub fn set_album(&mut self, album: u64, halves: u8) -> Result<Saved> {
         let dir = self.dir();
         self.set_at(&dir, "album", album, halves)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_item(&mut self, item: &crate::tidal::ItemId, halves: u8) -> Result<Saved> {
+        self.set(item.to_u64(), halves)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_album_item(&mut self, item: &crate::tidal::ItemId, halves: u8) -> Result<Saved> {
+        self.set_album(item.to_u64(), halves)
     }
 
     /// Shown at once (memory), then kept by the first layer that takes it: the

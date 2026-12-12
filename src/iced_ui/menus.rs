@@ -13,7 +13,7 @@ use super::library::sort_options;
 use super::widgets::{self, cover, line};
 use super::{theme, App, Dialog, MenuTarget, Message, RemoveKind};
 use crate::shared::{Load, Page};
-use crate::tidal::{share_url, Item};
+use crate::tidal::Item;
 
 /// GPUI's `ctxmenu::W` (the output menu is 360 px wide).
 const MENU_W: f32 = 286.0;
@@ -88,7 +88,9 @@ fn plain(label: impl Into<String>, msg: Message) -> Entry {
 /// arrow in the sort menu): every label starts at the same place, marked or not.
 fn marked(mark: Option<Icon>, label: impl Into<String>, msg: Message) -> Entry {
     let mark = container(mark.map(|i| icon(i, 13.0, theme::accent()))).width(16).center_y(PLAIN_H - 16.0);
-    let body = row![mark, line(label.into(), theme::TYPE_BODY, theme::text())].spacing(6).align_y(Alignment::Center);
+    let body = row![mark, container(line(label.into(), theme::TYPE_BODY, theme::text())).width(Length::Fill).clip(true)]
+        .spacing(6)
+        .align_y(Alignment::Center);
     let b = button(container(body).height(PLAIN_H - 16.0).align_y(iced::alignment::Vertical::Center))
         .width(Length::Fill)
         .padding([8, 10])
@@ -125,36 +127,59 @@ fn device_option(label: String, selected: bool, msg: Message) -> Entry {
     Entry(container(super::wash::wash(b, theme::ink(0.07), radius).rest(rest).press(theme::ink(0.05))).padding([0, 6]).into(), OPTION_H)
 }
 
-fn go_to(rows: &mut Vec<Entry>, t: &crate::tidal::Track) {
-    if let Some(a) = t.album.as_ref().filter(|a| a.id != 0) {
-        rows.push(option(Icon::Album, crate::i18n::t("view_album"), Message::Navigate(Page::Album(a.id)), false));
+fn go_to(rows: &mut Vec<Entry>, app: &App, t: &crate::tidal::Track) {
+    if let Some(a) = t.album.as_ref().filter(|a| !a.item_id().is_empty()) {
+        rows.push(option(Icon::Album, crate::i18n::t("view_album"), Message::Navigate(Page::Album(a.item_id())), false));
     }
-    if let Some(a) = t.artists.first().filter(|a| a.id != 0) {
-        rows.push(option(Icon::Artist, crate::i18n::t("view_artist"), Message::Navigate(Page::Artist(a.id)), false));
+    let raw = app.raw_track_of(t);
+    let nav = crate::overlay::resolve_artist_target(t, &raw, &app.metadata_overrides, &app.custom_artists, &app.virtual_artist_key_to_id);
+    if let Some(primary) = nav.primary {
+        rows.push(option(Icon::Artist, crate::i18n::t("view_artist"), Message::Navigate(Page::Artist(primary)), false));
+    }
+    if let Some((orig_name, orig_id)) = nav.original {
+        rows.push(option(
+            Icon::Artist,
+            crate::i18n::text("artist.view_original_artist", &[orig_name]),
+            Message::Navigate(Page::Artist(orig_id)),
+            false,
+        ));
     }
 }
 
 fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
     let mut rows: Vec<Entry> = Vec::new();
     match target {
-        MenuTarget::Track(t) | MenuTarget::PlaylistTrack { track: t, .. } => {
-            let local = t.local_path.is_some();
+        MenuTarget::Track(t) | MenuTarget::PlaylistTrack { track: t, .. } | MenuTarget::VirtualAlbumTrack { track: t, .. } => {
+            let provider = app.providers.for_track(t);
+            let caps = provider.capabilities(&app.settings.lock());
+            let local = caps.editable_metadata;
             let sub = if local { crate::i18n::t("local_file").to_string() } else { t.artist_names() };
             rows.push(header(widgets::cover_rounded(t.cover(160), 44.0, 5.0), t.display_title(), sub));
             rows.push(sep());
             // A local file's menu starts with where it lives, as in GPUI.
             if local {
-                go_to(&mut rows, t);
+                go_to(&mut rows, app, t);
             }
             rows.push(option(Icon::Play, crate::i18n::t("play"), Message::PlayTracks(Arc::new(vec![t.clone()]), 0), false));
+            for twin in app.track_twins(t) {
+                let label = crate::i18n::text("play_from", &[app.providers.display_name_for(twin.effective_source()).to_string()]);
+                rows.push(option(Icon::Play, label, Message::PlayFromSource(twin), false));
+            }
             rows.push(option(Icon::Queue, crate::i18n::t("play_next"), Message::AddToQueue(t.clone(), true), false));
             rows.push(option(Icon::Queue, crate::i18n::t("add_to_queue"), Message::AddToQueue(t.clone(), false), false));
-            if !local {
+            if caps.radio {
                 rows.push(option(Icon::Radio, crate::i18n::t("start_radio"), Message::StartRadio(t.clone()), false));
+            }
+            if caps.like_track {
                 let fav = app.fav_ids.contains(&t.id);
+                let remove_label = if caps.remove_from_library {
+                    crate::i18n::t("ytmusic.remove_like")
+                } else {
+                    crate::i18n::t("remove_from_your_collection")
+                };
                 rows.push(option(
                     if fav { Icon::HeartFilled } else { Icon::Heart },
-                    if fav { crate::i18n::t("remove_from_your_collection") } else { crate::i18n::t("add_to_favorites") },
+                    if fav { remove_label } else { crate::i18n::t("add_to_favorites") },
                     if fav {
                         Message::OpenDialog(Dialog::ConfirmRemove(RemoveKind::FavTrack(t.clone())))
                     } else {
@@ -162,21 +187,106 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
                     },
                     fav,
                 ));
+            }
+            if caps.remove_from_library || caps.add_to_library {
+                let lib_track = app.track_in_provider_library(t);
+                let remove_source = lib_track
+                    .as_ref()
+                    .filter(|lt| lt.library_remove_token().is_some())
+                    .or_else(|| t.library_remove_token().is_some().then_some(t));
+                if let Some(lt) = remove_source {
+                    rows.push(option(
+                        Icon::Close,
+                        crate::i18n::t("remove_from_library"),
+                        Message::OpenDialog(Dialog::ConfirmRemove(RemoveKind::LibraryTrack(lt.clone()))),
+                        true,
+                    ));
+                } else if lib_track.is_some() {
+                    if let Some(album) = app.saved_album_for_track(t) {
+                        rows.push(option(
+                            Icon::Close,
+                            crate::i18n::t("ytmusic.remove_album_from_library"),
+                            Message::OpenDialog(Dialog::ConfirmRemove(RemoveKind::SavedAlbumFromTrack {
+                                track_title: t.display_title(),
+                                album,
+                            })),
+                            true,
+                        ));
+                    }
+                } else if caps.add_to_library && t.library_add_token().is_some() {
+                    rows.push(option(
+                        Icon::Plus,
+                        crate::i18n::t("ytmusic.add_to_library"),
+                        Message::ToggleLibraryTrack(t.clone(), true),
+                        false,
+                    ));
+                }
+            }
+            rows.push(sep());
+            let rate_row = container(
+                row![
+                    super::icons::icon(Icon::Star, 14.0, theme::gold()),
+                    text(crate::i18n::t("rating.rate")).size(theme::TYPE_LABEL).color(theme::text()).width(Length::Fill),
+                    widgets::stars_sized(app, t.id, false, 15.0),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .width(Length::Fill);
+            rows.push(Entry(rate_row.into(), 32.0));
+            if app.ratings.get(t.id) > 0 {
+                rows.push(option(Icon::Close, crate::i18n::t("rating.clear"), Message::SetRating(t.id, 0), false));
+            }
+            if caps.local_overlay {
+                let in_abyss = app.saved_tracks.contains(t.id);
+                let in_provider_lib = app.fav_ids.contains(&t.id)
+                    || app.track_in_provider_library(t).is_some()
+                    || app.fav_tracks.ready().is_some_and(|l| l.iter().any(|x| x.id == t.id));
+                if in_abyss {
+                    rows.push(option(
+                        Icon::Close,
+                        crate::i18n::t("overlay.remove_from_abyss"),
+                        Message::ToggleSavedTrack(t.clone(), false),
+                        false,
+                    ));
+                } else if !caps.editable_metadata && !in_provider_lib {
+                    rows.push(option(
+                        Icon::Plus,
+                        crate::i18n::t("overlay.save_to_abyss"),
+                        Message::ToggleSavedTrack(t.clone(), true),
+                        false,
+                    ));
+                }
+            }
+            let sel_n = super::rows::selected_count_on(&app.page);
+            if sel_n >= 2 {
                 rows.push(option(
-                    Icon::Plus,
-                    crate::i18n::t("add_to_playlist"),
-                    Message::OpenMenu(MenuTarget::AddToPlaylist(vec![t.clone()])),
+                    Icon::Album,
+                    crate::i18n::text("overlay.make_album_count", &[sel_n.to_string()]),
+                    Message::OpenMakeAlbum,
                     false,
                 ));
             }
+            rows.push(option(
+                Icon::Plus,
+                crate::i18n::t("add_to_playlist"),
+                Message::OpenMenu(MenuTarget::AddToPlaylist(vec![t.clone()])),
+                false,
+            ));
             rows.push(sep());
             if !local {
-                go_to(&mut rows, t);
+                go_to(&mut rows, app, t);
             }
-            if !local {
+            if caps.local_overlay {
+                rows.push(option(Icon::Edit, crate::i18n::t("overlay.edit_info"), Message::OpenEditInfo(t.clone()), false));
+            }
+            if caps.tech_info {
                 rows.push(option(Icon::Track, crate::i18n::t("song_info"), Message::OpenInfo(InfoTarget::Song(t.clone())), false));
-                rows.push(option(Icon::Link, crate::i18n::t("share"), Message::CopyLink(share_url("track", &t.id.to_string())), false));
-            } else {
+            }
+            if let Some(url) = provider.track_share_url(t) {
+                rows.push(option(Icon::Link, crate::i18n::t("share"), Message::CopyLink(url), false));
+            } else if caps.editable_metadata {
                 rows.push(option(
                     Icon::Edit,
                     crate::i18n::t("local.edit_metadata"),
@@ -196,6 +306,31 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
                     true,
                 ));
             }
+            if let MenuTarget::VirtualAlbumTrack { album_id, index, total, .. } = target {
+                rows.push(sep());
+                if *index > 0 {
+                    rows.push(option(
+                        Icon::ChevUp,
+                        crate::i18n::t("artist.move_up"),
+                        Message::MoveVirtualAlbumTrack(*album_id, *index, *index - 1),
+                        false,
+                    ));
+                }
+                if *index + 1 < *total {
+                    rows.push(option(
+                        Icon::ChevDown,
+                        crate::i18n::t("artist.move_down"),
+                        Message::MoveVirtualAlbumTrack(*album_id, *index, *index + 1),
+                        false,
+                    ));
+                }
+                rows.push(option(
+                    Icon::Close,
+                    crate::i18n::t("artist.remove_from_album"),
+                    Message::RemoveTrackFromVirtualAlbum(*album_id, t.id),
+                    true,
+                ));
+            }
         }
         MenuTarget::QueueItem(uid) => {
             if let Some(q) = app.queue.iter().find(|q| q.uid == *uid) {
@@ -203,35 +338,132 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
                 rows.push(header(widgets::cover_rounded(t.cover(160), 44.0, 5.0), t.display_title(), t.artist_names()));
                 rows.push(sep());
                 rows.push(option(Icon::Play, crate::i18n::t("play"), Message::PlayQueued(*uid), false));
+                rows.push(option(
+                    Icon::Plus,
+                    crate::i18n::t("add_to_playlist"),
+                    Message::OpenMenu(MenuTarget::AddToPlaylist(vec![t.clone()])),
+                    false,
+                ));
                 rows.push(option(Icon::Close, crate::i18n::t("remove_from_queue"), Message::RemoveQueued(*uid), true));
                 rows.push(option(Icon::Close, crate::i18n::t("clear_queue"), Message::ClearQueue, true));
-                if let Some(a) = t.album.as_ref().filter(|a| a.id != 0) {
-                    rows.push(option(Icon::Album, crate::i18n::t("view_album"), Message::Navigate(Page::Album(a.id)), false));
+                if let Some(a) = t.album.as_ref().filter(|a| !a.item_id().is_empty()) {
+                    rows.push(option(Icon::Album, crate::i18n::t("view_album"), Message::Navigate(Page::Album(a.item_id())), false));
                 }
             }
         }
+        MenuTarget::Playlist(p) => {
+            let is_mixed = crate::mixed_playlists::is_mixed_id(&p.uuid);
+            let loaded_tracks = app.playlists.get(&p.uuid).and_then(Load::ready).map(|(_, t)| t.clone());
+            let count = loaded_tracks.as_ref().map(|t| t.len()).unwrap_or(p.number_of_tracks as usize);
+            let sub = if !p.creator.is_empty() { p.creator.clone() } else { widgets::tracks_count_text(count) };
+            rows.push(header(widgets::cover_rounded(p.cover(160), 44.0, 5.0), p.title.clone(), sub));
+            rows.push(sep());
+            rows.push(option(Icon::Play, crate::i18n::t("play"), Message::PlayItem(Item::Playlist(p.clone())), false));
+            rows.push(option(Icon::Shuffle, crate::i18n::t("shuffle"), Message::ShufflePlaylist(p.clone()), false));
+            rows.push(option(Icon::Queue, crate::i18n::t("play_next"), Message::QueuePlaylist(p.clone(), true), false));
+            rows.push(option(Icon::Queue, crate::i18n::t("add_to_queue"), Message::QueuePlaylist(p.clone(), false), false));
+            let add_target = match loaded_tracks.as_ref().filter(|t| !t.is_empty()) {
+                Some(tracks) => MenuTarget::AddToPlaylist(tracks.clone()),
+                None => MenuTarget::AddPlaylistToPlaylist(p.clone()),
+            };
+            rows.push(option(Icon::Plus, crate::i18n::t("add_to_playlist"), Message::OpenMenu(add_target), false));
+            rows.push(sep());
+            if app.page != Page::Playlist(p.uuid.clone()) {
+                rows.push(option(
+                    Icon::Playlist,
+                    crate::i18n::t("view_playlist"),
+                    Message::Navigate(Page::Playlist(p.uuid.clone())),
+                    false,
+                ));
+            }
+            if let Some(pid) = p.creator_profile_id() {
+                if app.providers.get(p.effective_source()).capabilities(&app.settings.lock()).user_profiles
+                    && app.page != Page::Profile(pid.clone())
+                {
+                    rows.push(option(Icon::Artist, crate::i18n::t("profile.view"), Message::Navigate(Page::Profile(pid)), false));
+                }
+            }
+            if app.is_own_playlist(&p.uuid) {
+                rows.push(option(
+                    Icon::Edit,
+                    crate::i18n::t("edit_playlist"),
+                    Message::OpenDialog(Dialog::EditPlaylist { uuid: p.uuid.clone() }),
+                    false,
+                ));
+                let has_yt = is_mixed
+                    && app.settings.lock().ytmusic_enabled
+                    && app.settings.lock().ytmusic_signed_in
+                    && app.mixed_playlists.iter().find(|mp| mp.id == p.uuid).is_some_and(|mp| !mp.yt_video_ids().is_empty());
+                if has_yt {
+                    rows.push(option(Icon::Sync, crate::i18n::t("playlist.sync_yt"), Message::SyncMixedToYt(p.uuid.clone()), false));
+                }
+                rows.push(option(
+                    Icon::Close,
+                    crate::i18n::t("delete"),
+                    Message::OpenDialog(Dialog::DeletePlaylist { uuid: p.uuid.clone(), title: p.title.clone() }),
+                    true,
+                ));
+            } else if app.providers.for_playlist_uuid(&p.uuid).is_some_and(|pr| pr.capabilities(&app.settings.lock()).save_playlist) {
+                let saved = app.is_saved_playlist(&p.uuid);
+                rows.push(option(
+                    if saved { Icon::HeartFilled } else { Icon::Heart },
+                    crate::i18n::t(if saved { "saved" } else { "save" }),
+                    Message::ToggleSavedPlaylist(p.clone()),
+                    saved,
+                ));
+            }
+            if let Some(url) = crate::tidal::share_url_for(p.source, "playlist", p.uuid.strip_prefix("yt:").unwrap_or(&p.uuid)) {
+                rows.push(option(Icon::Link, crate::i18n::t("share"), Message::CopyLink(url), false));
+            }
+        }
         MenuTarget::Album(a) => {
-            let local = crate::local::is_local_id(a.id);
+            let provider = app.providers.for_album(a);
+            let caps = provider.capabilities(&app.settings.lock());
+            let local = caps.editable_metadata;
             rows.push(header(widgets::cover_rounded(a.cover(160), 48.0, 5.0), a.title.clone(), a.artist_names()));
             rows.push(sep());
             rows.push(option(Icon::Play, crate::i18n::t("play"), Message::PlayItem(Item::Album(a.clone())), false));
             if let Some((_, tracks)) = app.albums.get(&a.id).and_then(Load::ready) {
-                rows.push(option(Icon::Shuffle, crate::i18n::t("shuffle"), Message::PlayShuffled(Arc::new(tracks.clone())), false));
-                if local && !tracks.is_empty() {
-                    rows.push(option(Icon::Queue, crate::i18n::t("play_next"), Message::QueueAlbum(a.id, true), false));
-                    rows.push(option(Icon::Queue, crate::i18n::t("add_to_queue"), Message::QueueAlbum(a.id, false), false));
+                if !tracks.is_empty() {
+                    rows.push(option(Icon::Shuffle, crate::i18n::t("shuffle"), Message::PlayShuffled(Arc::new(tracks.clone())), false));
                 }
             }
-            rows.push(option(Icon::Album, crate::i18n::t("album_info"), Message::OpenInfo(InfoTarget::Album(a.clone())), false));
-            if !local {
-                rows.push(option(
-                    Icon::Plus,
-                    crate::i18n::t("add_to_playlist"),
-                    Message::OpenMenu(MenuTarget::AddAlbumToPlaylist(a.id)),
-                    false,
-                ));
+            rows.push(option(Icon::Queue, crate::i18n::t("play_next"), Message::QueueAlbum(a.id, true), false));
+            rows.push(option(Icon::Queue, crate::i18n::t("add_to_queue"), Message::QueueAlbum(a.id, false), false));
+            let is_virtual = crate::overlay::is_virtual_album_id(a.id);
+            rows.push(sep());
+            let album_rate_row = container(
+                row![
+                    super::icons::icon(Icon::Star, 14.0, theme::gold()),
+                    text(crate::i18n::t("rating.rate")).size(theme::TYPE_LABEL).color(theme::text()).width(Length::Fill),
+                    widgets::stars_sized(app, a.id, true, 15.0),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .width(Length::Fill);
+            rows.push(Entry(album_rate_row.into(), 32.0));
+            if app.ratings.get_album(a.id) > 0 {
+                rows.push(option(Icon::Close, crate::i18n::t("rating.clear"), Message::SetAlbumRating(a.id, 0), false));
             }
-            if !local {
+            rows.push(sep());
+            if caps.local_overlay {
+                rows.push(option(Icon::Edit, crate::i18n::t("overlay.edit_album"), Message::OpenEditAlbum(a.clone()), false));
+            }
+            if is_virtual {
+                rows.push(option(Icon::Artist, crate::i18n::t("artist.move_to_artist"), Message::OpenMoveAlbumToArtist(a.id), false));
+            }
+            if !caps.external_player && !is_virtual {
+                rows.push(option(Icon::Album, crate::i18n::t("album_info"), Message::OpenInfo(InfoTarget::Album(a.clone())), false));
+            }
+            rows.push(option(
+                Icon::Plus,
+                crate::i18n::t("add_to_playlist"),
+                Message::OpenMenu(MenuTarget::AddAlbumToPlaylist(a.id)),
+                false,
+            ));
+            if caps.save_album && !is_virtual {
                 let fav = app.fav_album_ids.contains(&a.id);
                 rows.push(option(
                     if fav { Icon::HeartFilled } else { Icon::Heart },
@@ -244,52 +476,153 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
                     fav,
                 ));
             }
-            rows.push(option(Icon::Album, crate::i18n::t("view_album"), Message::Navigate(Page::Album(a.id)), false));
-            if let Some(ar) = a.artists.first().filter(|x| x.id != 0) {
-                rows.push(option(Icon::Artist, crate::i18n::t("view_artist"), Message::Navigate(Page::Artist(ar.id)), false));
+            rows.push(option(Icon::Album, crate::i18n::t("view_album"), Message::Navigate(Page::Album(a.item_id())), false));
+            if !app.album_twins(a).is_empty() {
+                rows.push(option(Icon::Link, crate::i18n::t("artist.separate"), Message::SeparateAlbum(a.clone()), false));
             }
-            if local {
+            if let Some(pick) = app.album_pick.as_ref().filter(|p| p.id != a.id) {
+                rows.push(option(
+                    Icon::Link,
+                    crate::i18n::text("artist.merge_with", std::slice::from_ref(&pick.title)),
+                    Message::MergeAlbumWith(a.clone()),
+                    false,
+                ));
+            }
+            if app.album_pick.as_ref().is_none_or(|p| p.id != a.id) {
+                rows.push(option(Icon::Link, crate::i18n::t("artist.merge_mark"), Message::MergeAlbumMark(a.clone()), false));
+            }
+            if let Some(ar) = a.artists.first().filter(|x| !x.item_id().is_empty()) {
+                rows.push(option(Icon::Artist, crate::i18n::t("view_artist"), Message::Navigate(Page::Artist(ar.item_id())), false));
+            }
+            if local && !is_virtual {
                 rows.push(option(Icon::Upload, crate::i18n::t("local_files"), Message::Local(super::local::LocalMsg::OpenSettings), false));
                 rows.push(option(Icon::Close, crate::i18n::t("remove_from_library"), Message::RemoveLocalAlbum(a.id), true));
-            } else {
-                rows.push(option(Icon::Link, crate::i18n::t("share"), Message::CopyLink(share_url("album", &a.id.to_string())), false));
+            } else if !is_virtual {
+                if let Some(url) = provider.album_share_url(a) {
+                    rows.push(option(Icon::Link, crate::i18n::t("share"), Message::CopyLink(url), false));
+                }
             }
         }
         MenuTarget::Artist(a) => {
-            let local = crate::local::is_local_id(a.id);
+            let is_custom = crate::overlay::is_virtual_artist_id(a.id);
+            let custom_id = app.custom_artist_id_for(a.id);
+            let provider = app.providers.for_artist(a);
+            let caps = provider.capabilities(&app.settings.lock());
+            let local = caps.editable_metadata && !is_custom;
             rows.push(header(cover(a.picture(160), 44.0, true), a.name.clone(), crate::i18n::t("artist").into()));
             rows.push(sep());
             rows.push(option(Icon::Play, crate::i18n::t("play"), Message::PlayItem(Item::Artist(a.clone())), false));
-            rows.push(option(Icon::Artist, crate::i18n::t("view_artist"), Message::Navigate(Page::Artist(a.id)), false));
-            rows.push(option(Icon::Lyrics, crate::i18n::t("artist_info"), Message::OpenInfo(InfoTarget::Artist(a.clone())), false));
+            let artist_tracks: Vec<crate::tidal::Track> = if is_custom {
+                app.custom_artist_tracks(a.id)
+            } else {
+                app.artist_merged
+                    .get(&a.id)
+                    .map(|(_, p)| p.top_tracks.clone())
+                    .or_else(|| app.artists.get(&a.id).and_then(Load::ready).map(|p| p.top_tracks.clone()))
+                    .unwrap_or_default()
+            };
+            if !artist_tracks.is_empty() {
+                rows.push(option(Icon::Shuffle, crate::i18n::t("shuffle"), Message::PlayShuffled(Arc::new(artist_tracks.clone())), false));
+                rows.push(option(Icon::Queue, crate::i18n::t("play_next"), Message::QueueTracks(artist_tracks.clone(), true), false));
+                rows.push(option(Icon::Queue, crate::i18n::t("add_to_queue"), Message::QueueTracks(artist_tracks, false), false));
+            }
+            if app.page != Page::Artist(a.item_id()) {
+                rows.push(option(Icon::Artist, crate::i18n::t("view_artist"), Message::Navigate(Page::Artist(a.item_id())), false));
+            }
+            if let Some(cid) = custom_id {
+                rows.push(option(
+                    Icon::Plus,
+                    crate::i18n::t("artist.add_album"),
+                    Message::OpenTrackPicker(super::TrackPickerTarget::NewAlbum { artist_name: a.name.clone() }),
+                    false,
+                ));
+                rows.push(option(Icon::Album, crate::i18n::t("artist.new_empty_album"), Message::OpenNewEmptyAlbum(a.name.clone()), false));
+                rows.push(option(Icon::Edit, crate::i18n::t("artist.edit_artist"), Message::OpenEditArtist(cid), false));
+            }
+            // Same artist in several sources: one entry; the user can undo it or merge two by hand.
+            if app.artist_members(a.id).len() > 1 {
+                rows.push(option(Icon::Link, crate::i18n::t("artist.separate"), Message::SeparateArtist(a.clone()), false));
+            }
+            if let Some(pick) = app.merge_pick.as_ref().filter(|p| p.id != a.id && !app.artist_members(a.id).iter().any(|m| m.id == p.id)) {
+                rows.push(option(
+                    Icon::Link,
+                    crate::i18n::text("artist.merge_with", std::slice::from_ref(&pick.name)),
+                    Message::MergeArtistWith(a.clone()),
+                    false,
+                ));
+            }
+            if app.merge_pick.as_ref().is_none_or(|p| p.id != a.id) {
+                rows.push(option(Icon::Link, crate::i18n::t("artist.merge_mark"), Message::MergeArtistMark(a.clone()), false));
+            }
+            if !caps.external_player && !is_custom {
+                rows.push(option(Icon::Lyrics, crate::i18n::t("artist_info"), Message::OpenInfo(InfoTarget::Artist(a.clone())), false));
+            }
             if local {
                 rows.push(option(Icon::Upload, crate::i18n::t("local_files"), Message::Local(super::local::LocalMsg::OpenSettings), false));
-            } else {
-                let follows = app.fav_artist_ids.contains(&a.id);
-                rows.push(option(
-                    if follows { Icon::HeartFilled } else { Icon::Heart },
-                    if follows { crate::i18n::t("unfollow") } else { crate::i18n::t("follow") },
-                    if follows {
-                        Message::OpenDialog(Dialog::ConfirmRemove(RemoveKind::Unfollow(a.id, a.name.clone())))
-                    } else {
-                        Message::ToggleFavoriteArtist(a.clone())
-                    },
-                    follows,
-                ));
-                rows.push(option(Icon::Link, crate::i18n::t("share"), Message::CopyLink(share_url("artist", &a.id.to_string())), false));
+            } else if !is_custom {
+                if caps.follow_artist {
+                    let follows = app.fav_artist_ids.contains(&a.id);
+                    rows.push(option(
+                        if follows { Icon::HeartFilled } else { Icon::Heart },
+                        if follows { crate::i18n::t("unfollow") } else { crate::i18n::t("follow") },
+                        if follows {
+                            Message::OpenDialog(Dialog::ConfirmRemove(RemoveKind::Unfollow(a.clone())))
+                        } else {
+                            Message::ToggleFavoriteArtist(a.clone())
+                        },
+                        follows,
+                    ));
+                }
+                if let Some(url) = provider.artist_share_url(a) {
+                    rows.push(option(Icon::Link, crate::i18n::t("share"), Message::CopyLink(url), false));
+                }
             }
         }
         MenuTarget::AddToPlaylist(tracks) => {
-            // GPUI's plain list: "New playlist" first, then the user's playlists.
-            let ids: Vec<u64> = tracks.iter().map(|t| t.id).collect();
-            rows.push(plain(crate::i18n::t("playlist.create_with_icon"), Message::OpenDialog(Dialog::NewPlaylist { add: ids })));
+            // "New mixed playlist" first (works for any combination of sources).
+            rows.push(plain(
+                crate::i18n::t("playlist.new_mixed"),
+                Message::OpenDialog(Dialog::NewPlaylist { add: tracks.clone(), target: super::PlaylistTarget::Mixed }),
+            ));
+            let single_source =
+                tracks.first().map(|t| t.effective_source()).filter(|src| tracks.iter().all(|t| t.effective_source() == *src));
+            if let Some(src) = single_source {
+                let provider = app.providers.get(src);
+                if provider.capabilities(&app.settings.lock()).playlists_crud {
+                    let label = crate::i18n::text("playlist.create_in", &[provider.display_name().to_string()]);
+                    rows.push(plain(
+                        label,
+                        Message::OpenDialog(Dialog::NewPlaylist { add: tracks.clone(), target: super::PlaylistTarget::Provider(src) }),
+                    ));
+                }
+            }
             for p in app.own_playlists().into_iter().take(40) {
-                rows.push(plain(p.title.clone(), Message::AddToPlaylist(p.uuid.clone(), tracks.clone())));
+                let accepts = match app.providers.for_playlist_uuid(&p.uuid) {
+                    None => true,
+                    Some(prov) => single_source == Some(prov.source()),
+                };
+                if accepts {
+                    rows.push(plain(p.title.clone(), Message::AddToPlaylist(p.uuid.clone(), tracks.clone())));
+                }
             }
         }
         MenuTarget::AddAlbumToPlaylist(id) => {
             rows.push(caption(crate::i18n::t("add_to_playlist")));
-            let lists = app.own_playlists();
+            let album_source = if crate::local::is_local_id(*id) {
+                crate::tidal::Source::Local
+            } else if crate::tidal::is_yt_id(*id) {
+                crate::tidal::Source::YtMusic
+            } else {
+                crate::tidal::Source::Tidal
+            };
+            let lists: Vec<_> = app
+                .own_playlists()
+                .into_iter()
+                .filter(|p| match app.providers.for_playlist_uuid(&p.uuid) {
+                    None => true,
+                    Some(prov) => prov.source() == album_source,
+                })
+                .collect();
             if lists.is_empty() {
                 rows.push(Entry(
                     container(
@@ -302,6 +635,39 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
             }
             for playlist in lists {
                 rows.push(option(Icon::Playlist, playlist.title.clone(), Message::AlbumToPlaylist(*id, playlist.uuid.clone()), false));
+            }
+        }
+        MenuTarget::AddPlaylistToPlaylist(src_pl) => {
+            rows.push(caption(crate::i18n::t("add_to_playlist")));
+            let is_mixed = crate::mixed_playlists::is_mixed_id(&src_pl.uuid);
+            let lists: Vec<_> = app
+                .own_playlists()
+                .into_iter()
+                .filter(|p| {
+                    p.uuid != src_pl.uuid
+                        && match app.providers.for_playlist_uuid(&p.uuid) {
+                            None => true,
+                            Some(prov) => !is_mixed && prov.source() == src_pl.source,
+                        }
+                })
+                .collect();
+            if lists.is_empty() {
+                rows.push(Entry(
+                    container(
+                        text(crate::i18n::t("you_have_no_playlists_of_your_own")).size(12).style(widgets::faded_text(theme::text_dim())),
+                    )
+                    .padding([8, 16])
+                    .into(),
+                    12.0 * 1.3 + 16.0,
+                ));
+            }
+            for playlist in lists {
+                rows.push(option(
+                    Icon::Playlist,
+                    playlist.title.clone(),
+                    Message::PlaylistToPlaylist(src_pl.clone(), playlist.uuid.clone()),
+                    false,
+                ));
             }
         }
         MenuTarget::Sort(section) => {
@@ -408,17 +774,21 @@ fn menu<'a>(app: &'a App, at: Point, target: &'a MenuTarget, closed: Option<std:
     // GPUI: the rich menus are 286 px (output 360) with 6 px under the last
     // option; the plain ones 240 px with 6 px above and below.
     let plain = matches!(target, MenuTarget::Sort(_) | MenuTarget::AddToPlaylist(_));
-    let width = match target {
+    let desired_w = match target {
         MenuTarget::Output => 360.0,
         _ if plain => PLAIN_W,
         _ => MENU_W,
     };
-    let x = at.x.min(app.viewport.width - width - 12.0).max(8.0);
-    let top = if plain || matches!(target, MenuTarget::AddAlbumToPlaylist(_) | MenuTarget::Output) { 6.0 } else { 0.0 };
+    let top = if plain || matches!(target, MenuTarget::AddAlbumToPlaylist(_) | MenuTarget::AddPlaylistToPlaylist(_) | MenuTarget::Output) {
+        6.0
+    } else {
+        0.0
+    };
     // Its real height: the entries, the padding and the 1 px edges.
     let est_h = entries.iter().map(|e| e.1).sum::<f32>() + top + 6.0 + 2.0;
     let rows: Vec<Element<'a, Message>> = entries.into_iter().map(|e| e.0).collect();
-    let place = place_menu(at.y, est_h, app.viewport.height, bar_top(app));
+    let place = place_popup(at, desired_w, est_h, app.viewport, bar_top(app));
+    let (x, width) = (place.x, place.width);
     let panel = container(scrollable(column(rows)).style(super::pages::scroll_style))
         .width(width)
         .max_height(place.max_height)
@@ -450,7 +820,7 @@ fn menu<'a>(app: &'a App, at: Point, target: &'a MenuTarget, closed: Option<std:
 /// at `x`: it hangs from its top when it opens downward, rises from its
 /// bottom when it opens upward.
 fn pivot(at_x: f32, x: f32, width: f32, anchor: Anchor) -> super::wash::Pivot {
-    let fx = if width > 0.0 { (at_x - x) / width } else { 0.0 };
+    let fx = if width > 0.0 { ((at_x - x) / width).clamp(0.0, 1.0) } else { 0.0 };
     super::wash::Pivot::new(fx, if matches!(anchor, Anchor::Bottom(_)) { 1.0 } else { 0.0 })
 }
 
@@ -478,19 +848,49 @@ struct Placement {
     max_height: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PopupPlacement {
+    x: f32,
+    width: f32,
+    anchor: Anchor,
+    max_height: f32,
+}
+
+/// Horizontal + vertical popup placement: keeps every popup completely inside
+/// the viewport for any anchor. When opening to the right of `at.x` would clip
+/// the right edge, flips to the left of `at.x` so the popup does not cover the
+/// button/anchor on its right; in very narrow windows clamps both `x` and `width`.
+fn place_popup(at: Point, desired_w: f32, est_h: f32, viewport: iced::Size, bar_top: f32) -> PopupPlacement {
+    const LEFT_MARGIN: f32 = 8.0;
+    const RIGHT_MARGIN: f32 = 12.0;
+    let avail_w = (viewport.width - LEFT_MARGIN - RIGHT_MARGIN).max(120.0);
+    let width = desired_w.min(avail_w);
+    let max_x = (viewport.width - width - RIGHT_MARGIN).max(LEFT_MARGIN);
+    let x = if at.x >= LEFT_MARGIN && at.x + width + RIGHT_MARGIN <= viewport.width {
+        at.x
+    } else if at.x - width >= LEFT_MARGIN {
+        (at.x - width).min(max_x)
+    } else {
+        at.x.clamp(LEFT_MARGIN, max_x)
+    };
+    let v = place_menu(at.y, est_h, viewport.height, bar_top);
+    PopupPlacement { x, width, anchor: v.anchor, max_height: v.max_height }
+}
+
 /// Where a menu opened at height `y` (estimated `est_h` tall) goes: below the
 /// pointer when it fits above the player bar, else above it (from the bar's
 /// top when opened on the bar, as the volume's output menu), else wherever
 /// there is more room, scrolling inside.
 fn place_menu(y: f32, est_h: f32, window_h: f32, bar_top: f32) -> Placement {
     const MARGIN: f32 = 8.0;
-    let floor = (bar_top - 6.0).min(window_h - 12.0);
+    let floor = (bar_top - 6.0).min(window_h - 12.0).max(MARGIN + 40.0);
     let on_bar = y > floor;
-    let below = floor - y;
-    let up_from = if on_bar { floor } else { y };
-    let above = up_from - MARGIN;
+    let clamped_y = y.max(MARGIN);
+    let below = (floor - clamped_y).max(0.0);
+    let up_from = if on_bar { floor } else { clamped_y };
+    let above = (up_from - MARGIN).max(0.0);
     if !on_bar && est_h <= below {
-        Placement { anchor: Anchor::Top(y.max(MARGIN)), max_height: below }
+        Placement { anchor: Anchor::Top(clamped_y), max_height: below }
     } else if est_h <= above {
         Placement { anchor: Anchor::Bottom(up_from), max_height: above }
     } else if est_h <= floor - MARGIN {
@@ -534,5 +934,29 @@ mod placement_tests {
         let p = place_menu(860.0, 200.0, 900.0, 826.0);
         assert_eq!(p.anchor, Anchor::Bottom(820.0));
         assert!(p.max_height <= 812.0);
+    }
+
+    #[test]
+    fn popup_flips_left_of_right_edge_anchor_and_never_clips() {
+        let vp = iced::Size::new(1440.0, 900.0);
+        // Clicking More near the right edge of a playlist header.
+        let p = place_popup(Point::new(1360.0, 260.0), MENU_W, 320.0, vp, 826.0);
+        assert_eq!(p.width, MENU_W);
+        assert_eq!(p.x, 1360.0 - MENU_W, "flips left of anchor instead of covering button to its right");
+        assert!(p.x >= 8.0 && p.x + p.width <= vp.width - 12.0);
+
+        // Anchor past the right edge clamps inside the right margin.
+        let far_right = place_popup(Point::new(1500.0, 200.0), MENU_W, 200.0, vp, 826.0);
+        assert!(far_right.x >= 8.0 && far_right.x + far_right.width <= vp.width - 12.0);
+
+        // Anchor off the left edge clamps to the left margin.
+        let far_left = place_popup(Point::new(-30.0, -10.0), MENU_W, 200.0, vp, 826.0);
+        assert_eq!(far_left.x, 8.0);
+        assert_eq!(far_left.anchor, Anchor::Top(8.0));
+
+        // Narrow window shrinks popup width to fit cleanly within margins.
+        let narrow = iced::Size::new(260.0, 500.0);
+        let p_narrow = place_popup(Point::new(220.0, 100.0), 360.0, 200.0, narrow, 426.0);
+        assert!(p_narrow.x >= 8.0 && p_narrow.x + p_narrow.width <= narrow.width - 12.0);
     }
 }

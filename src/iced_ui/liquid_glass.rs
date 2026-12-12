@@ -75,13 +75,14 @@ pub fn scene_url(app: &App) -> Option<String> {
         return app.now.as_ref().and_then(|n| n.track.cover(320));
     }
     match &app.page {
-        Page::Album(id) => app.albums.get(id).and_then(Load::ready).and_then(|(a, _)| a.cover(320)),
+        Page::Album(id) => app.albums.get(&id.to_u64()).and_then(Load::ready).and_then(|(a, _)| a.cover(320)),
         Page::MyAlbums if app.lib_grid("albums") => app.expanded_album.and_then(|id| {
             app.lib_shown.iter().filter_map(|&i| app.lib_albums.get(i)).find(|album| album.id == id).and_then(|album| album.cover(320))
         }),
         Page::Playlist(uuid) => app.playlists.get(uuid).and_then(Load::ready).and_then(|(p, _)| p.cover(320)),
         Page::Mix(id) => app.mixes.get(id).and_then(Load::ready).and_then(|(m, _)| m.image.clone()),
-        Page::Artist(id) => app.artists.get(id).and_then(Load::ready).and_then(|a| a.artist.picture(320)),
+        Page::Artist(id) => app.artists.get(&id.to_u64()).and_then(Load::ready).and_then(|a| a.artist.picture(320)),
+        Page::Profile(id) => app.profiles.get(id).and_then(Load::ready).and_then(|p| p.avatar(320)),
         Page::Home => match &app.home {
             Load::Ready(rows) => super::home::lead_art(rows),
             _ => None,

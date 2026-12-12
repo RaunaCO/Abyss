@@ -9,7 +9,7 @@ pub mod queue;
 pub mod replay;
 pub mod zoom;
 
-use crate::tidal::Track;
+use crate::tidal::{ItemId, Track};
 
 /// Abyss's original cyan accent.
 pub const DEFAULT_ACCENT: u32 = 0x33ffee;
@@ -22,8 +22,9 @@ pub enum Page {
     /// An editorial page (genre, mood, decade...): (page name, title).
     Browse(String, String),
     Search(String),
-    Album(u64),
-    Artist(u64),
+    Album(ItemId),
+    Artist(ItemId),
+    Profile(ItemId),
     Playlist(String),
     Mix(String),
     MyPlaylists,
@@ -57,8 +58,17 @@ impl<T> Load<T> {
             _ => None,
         }
     }
+    pub fn ready_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Load::Ready(t) => Some(t),
+            _ => None,
+        }
+    }
     pub fn is_idle(&self) -> bool {
         matches!(self, Load::Idle)
+    }
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Load::Ready(_))
     }
 }
 

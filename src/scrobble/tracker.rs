@@ -105,8 +105,8 @@ mod tests {
             title: "Song".into(),
             version: None,
             duration,
-            artists: vec![ArtistRef { id: 1, name: "Artist".into() }],
-            album: Some(AlbumRef { id: 2, title: "Album".into(), cover: None }),
+            artists: vec![ArtistRef { id: 1, name: "Artist".into(), source_id: None }],
+            album: Some(AlbumRef { id: 2, title: "Album".into(), cover: None, source_id: None }),
             explicit: false,
             track_number: 1,
             volume_number: 1,
@@ -116,6 +116,7 @@ mod tests {
             added: None,
             bpm: None,
             local_path: None,
+            ..Default::default()
         }
     }
 

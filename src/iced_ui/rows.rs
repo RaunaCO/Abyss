@@ -121,14 +121,17 @@ pub enum RowMsg {
     Menu(usize, u64, Box<MenuTarget>),
 }
 
-/// The selected row of the page's track list: the one clicked last (or
-/// moved to with the arrow keys), drawn with a neutral ring so it never reads
+/// The selected row(s) of the page's track list: the one clicked last (or
+/// moved to with the arrow keys), plus any extra rows toggled with Ctrl+click
+/// or extended with Shift+click. Drawn with a neutral ring so it never reads
 /// as the playing row (accent tint, accent title, moving bars).
 #[derive(Debug, Clone, PartialEq)]
 struct Selected {
     page: Page,
+    anchor: usize,
     ix: usize,
     id: u64,
+    ids: std::collections::HashSet<u64>,
 }
 
 thread_local! {
@@ -141,13 +144,97 @@ thread_local! {
     static LIST: std::cell::RefCell<(f32, Vec<usize>)> = const { std::cell::RefCell::new((0.0, Vec::new())) };
 }
 
-/// The index (into the page's tracks) of the selected row, if it is on `page`.
+/// The index (into the page's tracks) of the focused selected row, if it is on `page`.
 fn selected_on(page: &Page) -> Option<(usize, u64)> {
     SELECTED.with(|s| s.borrow().as_ref().filter(|s| &s.page == page).map(|s| (s.ix, s.id)))
 }
 
+fn is_selected_on(page: &Page, ix: usize, id: u64) -> bool {
+    SELECTED.with(|s| s.borrow().as_ref().is_some_and(|sel| &sel.page == page && ((sel.ix == ix && sel.id == id) || sel.ids.contains(&id))))
+}
+
+/// Selected track ids on `page`, in the list's current display order.
+pub(super) fn selected_ids_on(page: &Page, page_tracks: &[Track]) -> Vec<u64> {
+    let ids = SELECTED.with(|s| s.borrow().as_ref().filter(|sel| &sel.page == page).map(|sel| sel.ids.clone()).unwrap_or_default());
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let order = LIST.with(|l| l.borrow().1.clone());
+    let mut out = Vec::with_capacity(ids.len());
+    let mut seen = std::collections::HashSet::new();
+    for ix in order {
+        if let Some(t) = page_tracks.get(ix) {
+            if ids.contains(&t.id) && seen.insert(t.id) {
+                out.push(t.id);
+            }
+        }
+    }
+    if out.is_empty() {
+        for t in page_tracks {
+            if ids.contains(&t.id) && seen.insert(t.id) {
+                out.push(t.id);
+            }
+        }
+    }
+    out
+}
+
+/// Number of tracks currently selected on `page`.
+pub(super) fn selected_count_on(page: &Page) -> usize {
+    SELECTED.with(|s| s.borrow().as_ref().filter(|sel| &sel.page == page).map(|sel| sel.ids.len()).unwrap_or(0))
+}
+
+pub(super) fn clear_selection() {
+    SELECTED.with(|s| *s.borrow_mut() = None);
+}
+
 fn select(page: Page, ix: usize, id: u64) {
-    SELECTED.with(|s| *s.borrow_mut() = Some(Selected { page, ix, id }));
+    let mut ids = std::collections::HashSet::new();
+    ids.insert(id);
+    SELECTED.with(|s| *s.borrow_mut() = Some(Selected { page, anchor: ix, ix, id, ids }));
+}
+
+fn toggle_select(page: Page, ix: usize, id: u64) {
+    SELECTED.with(|s| {
+        let mut guard = s.borrow_mut();
+        match guard.as_mut().filter(|sel| sel.page == page) {
+            Some(sel) => {
+                if !sel.ids.remove(&id) {
+                    sel.ids.insert(id);
+                    sel.anchor = ix;
+                    sel.ix = ix;
+                    sel.id = id;
+                } else if sel.ids.is_empty() {
+                    *guard = None;
+                }
+            }
+            None => {
+                let mut ids = std::collections::HashSet::new();
+                ids.insert(id);
+                *guard = Some(Selected { page, anchor: ix, ix, id, ids });
+            }
+        }
+    });
+}
+
+fn range_select(page: Page, ix: usize, id: u64, page_tracks: &[Track]) {
+    let order = LIST.with(|l| l.borrow().1.clone());
+    SELECTED.with(|s| {
+        let mut guard = s.borrow_mut();
+        let anchor = guard.as_ref().filter(|sel| sel.page == page).map(|sel| sel.anchor).unwrap_or(ix);
+        let mut ids = std::collections::HashSet::new();
+        if let (Some(a_pos), Some(b_pos)) = (order.iter().position(|&x| x == anchor), order.iter().position(|&x| x == ix)) {
+            let (lo, hi) = if a_pos <= b_pos { (a_pos, b_pos) } else { (b_pos, a_pos) };
+            for &row_ix in &order[lo..=hi] {
+                if let Some(t) = page_tracks.get(row_ix) {
+                    ids.insert(t.id);
+                }
+            }
+        } else {
+            ids.insert(id);
+        }
+        *guard = Some(Selected { page, anchor, ix, id, ids });
+    });
 }
 
 /// Note where the list drawn now starts and which rows it shows, in order
@@ -214,9 +301,21 @@ impl App {
 
     pub(super) fn row_update(&mut self, msg: RowMsg) -> Task<Message> {
         match msg {
-            RowMsg::Select(ix, id) => select(self.page.clone(), ix, id),
+            RowMsg::Select(ix, id) => {
+                if self.shift_held {
+                    let tracks = self.page_tracks();
+                    range_select(self.page.clone(), ix, id, &tracks);
+                } else if self.ctrl_held {
+                    toggle_select(self.page.clone(), ix, id);
+                } else {
+                    select(self.page.clone(), ix, id);
+                }
+            }
             RowMsg::Menu(ix, id, menu) => {
-                select(self.page.clone(), ix, id);
+                // Keep multi-selection intact when right-clicking a row already inside it.
+                if !(selected_count_on(&self.page) > 1 && is_selected_on(&self.page, ix, id)) {
+                    select(self.page.clone(), ix, id);
+                }
                 return Task::done(Message::OpenMenu(*menu));
             }
             RowMsg::Grab(uuid, from) => {
@@ -247,6 +346,10 @@ impl App {
 
     fn move_playlist_track(&mut self, uuid: String, from: usize, to: usize) -> Task<Message> {
         if from == to {
+            return Task::none();
+        }
+        if crate::mixed_playlists::is_mixed_id(&uuid) {
+            self.move_mixed_playlist_track(&uuid, from, to);
             return Task::none();
         }
         // Optimistic: move it now, reload the list if TIDAL refuses.
@@ -385,7 +488,7 @@ pub fn track_row<'a>(app: &App, ix: usize, track: &Track, style: RowStyle, sourc
         MenuTarget::Track(t) | MenuTarget::PlaylistTrack { track: t, .. } => t.id == track.id,
         _ => false,
     });
-    let selected = menu_open || selected_on(&app.page) == Some((ix, track.id));
+    let selected = menu_open || is_selected_on(&app.page, ix, track.id);
     let fade = |c: iced::Color| if track.streamable { c } else { theme::with_alpha(c, 0.4) };
     let title_color = fade(if playing { theme::accent() } else { theme::text() });
     let secondary = fade(theme::text_secondary());
@@ -408,8 +511,8 @@ pub fn track_row<'a>(app: &App, ix: usize, track: &Track, style: RowStyle, sourc
             None => shown.into(),
         }
     };
-    let artist_page = track.artists.first().filter(|a| a.id != 0).map(|a| Page::Artist(a.id));
-    let album_page = track.album.as_ref().filter(|a| a.id != 0).map(|a| Page::Album(a.id));
+    let artist_page = track.artists.first().filter(|a| !a.item_id().is_empty()).map(|a| Page::Artist(a.item_id()));
+    let album_page = track.album.as_ref().filter(|a| !a.item_id().is_empty()).map(|a| Page::Album(a.item_id()));
     let (title_w, artist_w, album_w) = style.portions();
 
     let mut r = row![].spacing(style.gap()).padding([0.0, PAD]).height(theme::ROW_H).align_y(Alignment::Center);
@@ -433,9 +536,17 @@ pub fn track_row<'a>(app: &App, ix: usize, track: &Track, style: RowStyle, sourc
     }
     // The badge keeps its 14 px (and the 6 before it) when the title is cut.
     let weight = if playing { widgets::semibold() } else { widgets::medium() };
+    let has_badge = app.providers.for_track(track).badge_label().is_some();
+    let is_video = track.is_video();
+    let reserve = (if has_badge { 68.0 } else { 0.0 }) + (if is_video { 48.0 } else { 0.0 }) + (if track.explicit { 20.0 } else { 0.0 });
     let name = line(track.display_title(), scale::TYPE_SMALL, title_color).font(weight);
-    let name = if track.explicit { widgets::leave_room(name, 20.0) } else { name.into() };
-    let title = row![name].push(track.explicit.then(explicit_badge)).spacing(6).align_y(Alignment::Center);
+    let name = if reserve > 0.0 { widgets::leave_room(name, reserve) } else { name.into() };
+    let title = row![name]
+        .push(track.explicit.then(explicit_badge))
+        .push(is_video.then(widgets::video_badge))
+        .push(widgets::source_badge(track.effective_source()))
+        .spacing(6)
+        .align_y(Alignment::Center);
     let names = column![title].push(style.compact.then(|| link(track.artist_names(), artist_page.clone(), false))).spacing(2);
     let lead =
         row![].push(style.cover.then(|| cover(track.cover(80), COVER, false))).push(names).spacing(COVER_GAP).align_y(Alignment::Center);
@@ -448,7 +559,7 @@ pub fn track_row<'a>(app: &App, ix: usize, track: &Track, style: RowStyle, sourc
         r = r.push(cell(link(album, album_page, true), Length::FillPortion(album_w)));
     }
     if style.rating {
-        r = r.push(cell(widgets::stars(app, track.id, false), RATING));
+        r = r.push(cell(widgets::stars_row(app, track.id, false), RATING));
     }
     if style.date {
         r = r.push(cell(line(track.added.as_deref().map(fmt_date).unwrap_or_default(), scale::TYPE_LABEL, quiet), DATE));
@@ -460,22 +571,25 @@ pub fn track_row<'a>(app: &App, ix: usize, track: &Track, style: RowStyle, sourc
         r = r.push(cell(line(track.bpm.map_or_else(|| "–".to_string(), |b| b.to_string()), scale::TYPE_LABEL, quiet), BPM));
     }
     let mut actions = row![].spacing(2).align_y(Alignment::Center);
-    if !style.tiny && track.local_path.is_none() {
-        let fav = app.fav_ids.contains(&track.id);
-        let (glyph, color) = if fav { (Icon::HeartFilled, theme::text()) } else { (Icon::Heart, theme::text_secondary()) };
+    let can_like_yt = track.is_yt() && app.settings.lock().ytmusic_signed_in;
+    if !style.tiny {
         let add = Message::OpenMenu(MenuTarget::AddToPlaylist(vec![track.clone()]));
-        // GPUI: the heart pops after a like (`heart_scale`, paint only).
-        let pop = app.heart_pop.filter(|(id, _)| *id == track.id).map(|(_, at)| at);
-        actions = actions.push(icon_box(Icon::Plus, 15.0, 26.0, theme::text_secondary(), add)).push(widgets::glyph_box(
-            widgets::soft_glyph(glyph, 15.0, color).pop(pop),
-            26.0,
-            Message::ToggleFavorite(track.clone()),
-        ));
+        actions = actions.push(icon_box(Icon::Plus, 15.0, 26.0, theme::text_secondary(), add));
+        if track.is_tidal() || can_like_yt {
+            let fav = app.fav_ids.contains(&track.id);
+            let (glyph, color) = if fav { (Icon::HeartFilled, theme::text()) } else { (Icon::Heart, theme::text_secondary()) };
+            // GPUI: the heart pops after a like (`heart_scale`, paint only).
+            let pop = app.heart_pop.filter(|(id, _)| *id == track.id).map(|(_, at)| at);
+            actions = actions.push(widgets::glyph_box(
+                widgets::soft_glyph(glyph, 15.0, color).pop(pop),
+                26.0,
+                Message::ToggleFavorite(track.clone()),
+            ));
+        }
     }
     let more = icon_box(Icon::More, 15.0, 26.0, theme::text_secondary(), Message::OpenMenu(menu.clone()));
-    // GPUI shows "more" only while the pointer is over the row (always for
-    // local files and tiny rows, which have no other action).
-    let hover_more = !style.tiny && track.local_path.is_none();
+    // GPUI shows "more" only while the pointer is over the row (always for tiny rows).
+    let hover_more = !style.tiny;
     let mut more = Some(more);
     actions = if hover_more { actions.push(Space::new().width(26).height(26)) } else { actions.push(more.take()) };
     r = r.push(container(actions).width(style.actions_width()).align_x(alignment::Horizontal::Right));

@@ -16,8 +16,14 @@ mod history;
 mod i18n;
 #[cfg(feature = "ui-iced")]
 mod iced_ui;
+mod identity;
 mod local;
+mod mixed_playlists;
+mod overlay;
 mod package_escape;
+#[cfg(test)]
+mod proptests;
+mod providers;
 mod queue_store;
 mod ratings;
 mod recents;
@@ -31,6 +37,7 @@ mod storage;
 #[allow(dead_code)]
 mod tidal;
 mod updates;
+mod ytmusic;
 
 #[cfg(not(feature = "ui-iced"))]
 compile_error!("Abyss needs its interface: build with the default `ui-iced` feature");

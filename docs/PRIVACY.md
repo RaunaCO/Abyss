@@ -12,12 +12,14 @@ service as a direct consequence of something you use.
 | `api.tidal.com` (`/v1`, `/v2`) | Browsing, searching, playing, editing the library | Access token, your user ID, country code, search text, track/album/playlist IDs, library changes |
 | TIDAL's audio CDN (hosts come from the stream manifest) | Playing | Requests for the signed stream / segment URLs |
 | `resources.tidal.com` | Showing artwork | Image IDs (no token) |
+| `music.youtube.com` and the Google/YouTube hosts its page loads, inside WebView2 | Only with YouTube Music enabled: sign-in, search, browsing, playing, library changes | Your Google session cookies, search text, video/album/playlist IDs, library changes; whatever Google's own page sends |
+| `lh3.googleusercontent.com`, `yt3.ggpht.com`, `i.ytimg.com` | Showing YouTube Music artwork | Image addresses (no cookies from Abyss) |
 | `lrclib.net` | Lyrics chain, only while external providers are enabled, including local music | Track title, first artist, album, duration |
 | `music.163.com` (NetEase, China) | External lyrics enabled; before LRCLIB for CJK metadata, otherwise after TIDAL | Track title and first artist |
 | `api.lyrics.ovh` | Same condition, last fallback | First artist and track title |
 | `ws.audioscrobbler.com` (Last.fm) | Only after you connect a Last.fm account and while scrobbling is on; the history sync is manual | Your Last.fm session key, and for each listen the artist, title, album, length and start time. "Now playing" is sent when a track starts. Local music is included. |
 | `api.github.com` | Only when you click *Check for updates* in Settings > About | Nothing but the request itself (User-Agent and IP address) |
-| Discord desktop app (local pipe `\\.\pipe\discord-ipc-N`) | While playing, if the Discord setting is on and Discord is running | Title, artist, album, artwork URL, start/end time, a `tidal.com/browse/track/<id>` link |
+| Discord desktop app (local pipe `\\.\pipe\discord-ipc-N`) | While playing, if the Discord setting is on and Discord is running | Title, artist, album, artwork URL, start/end time, a link to the track on TIDAL or YouTube Music (none for local files) |
 
 Every request carries the User-Agent `Abyss/<version>
 (https://github.com/RaunaCO/Abyss)` and your IP address, as any HTTP request
@@ -31,11 +33,13 @@ account and terms pages) hands the URL to your default browser.
 - **Discord Rich Presence is off until you turn it on** (`discord: false`). Once
   on, while Discord runs, your friends and servers can see what you are listening
   to. Switch it in Settings → Privacy.
+- **YouTube Music is off until you enable it** (`ytmusic_enabled: false`). Once used,
+  Google sees it as a browser session of the account you signed in with.
 - **Last.fm is off until you connect an account** (`lastfm_enabled: false`). Once
-  connected, every track you play, from TIDAL or local files, is sent to your Last.fm
+  connected, every track you play, from any source, is sent to your Last.fm
   profile after half of it (or 4 minutes) has been heard. Last.fm shows it on your
   profile according to your Last.fm privacy settings. *Sync history* sends the
-  saved Replay history (TIDAL listens only, Replay does not record local files).
+  saved Replay history.
   Disconnect in Settings → Integrations.
 - **Third-party lyrics lookups are off until you turn them on** (`external_lyrics: false`).
   Once on, they tell LRCLIB, NetEase and lyrics.ovh which tracks you play, including
@@ -54,6 +58,9 @@ See [local files](LOCAL-FILES.md) and [lyrics](LYRICS.md).
 | Path | Content | Sensitivity |
 | --- | --- | --- |
 | `%APPDATA%\abyss\settings.json` | Session tokens (DPAPI-encrypted on Windows), user ID, user name, picture URL, country, preferences, the last 12 searches | **Sensitive**: account access, search history |
+| `%APPDATA%\abyss\saved-tracks.json`, `metadata-overrides.json`, `custom-artists.json`, `mixed-playlists.json` | Tracks you saved into Abyss, your metadata edits, artists and playlists | Your library |
+| `%LOCALAPPDATA%\abyss\ytm-webview\` | The WebView2 profile of the YouTube Music session (Google cookies) | **Sensitive**: account access |
+| `%LOCALAPPDATA%\abyss\ytm-cache\` | Copies of YouTube Music pages and library, encrypted with DPAPI | Reveals your library |
 | `%APPDATA%\abyss\listening.sqlite3` | Replay timestamps and seconds listened, track metadata and your star ratings. Stored locally | Listening history and ratings |
 | `%APPDATA%\abyss\recent.json` | Albums played in Abyss (home shortcuts) | Listening history |
 | `%APPDATA%\abyss\history.json`, `ratings.json` | Legacy Replay and ratings files kept after the one-time import | Listening history and ratings |
@@ -67,13 +74,14 @@ your listening history and ratings as CSV, and your settings without the session
 the Last.fm key or the e-mail, to a new folder in Documents. Uninstalling asks
 whether to delete the data folders too (No by default).
 
-Signing out removes the tokens and your profile fields. Ratings, recents,
-searches and the image cache stay until you delete them. *Ayuda → Solución de
-problemas* opens both folders. Deleting `%APPDATA%\abyss` and
-`%LOCALAPPDATA%\abyss` removes everything Abyss stores.
+Signing out of TIDAL removes its tokens and profile fields. Signing out of YouTube
+Music deletes the WebView2 cookies and its cache; *Clear data* also deletes the
+`ytm-webview` profile. Ratings, recents, searches and the image cache stay until you
+delete them. *Ayuda → Solución de problemas* opens both folders. Deleting
+`%APPDATA%\abyss` and `%LOCALAPPDATA%\abyss` removes everything Abyss stores.
 
 Audio is never written to disk.
 
-To clear Replay and ratings, close Abyss and remove `listening.sqlite3` together
-with the two legacy JSON files if present. A fresh database imports any legacy
-files it finds.
+To delete listening statistics, use **Replay → Delete statistics** (or Settings →
+Privacy): last 30 days, this year, or everything. Ratings are not affected. **Record
+listening history** turns recording off.

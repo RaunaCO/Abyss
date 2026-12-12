@@ -103,6 +103,30 @@ impl App {
             let tracks = tracks.clone();
             return self.add_tracks_to_playlist(uuid, tracks);
         }
+        if crate::tidal::is_yt_id(id) {
+            let bid = self.lib_albums.iter().find(|a| a.id == id).and_then(|a| a.source_id.clone()).or_else(|| {
+                self.yt_search
+                    .values()
+                    .filter_map(Load::ready)
+                    .flat_map(|r| r.albums.iter())
+                    .find(|a| a.id == id)
+                    .and_then(|a| a.source_id.clone())
+            });
+            let Some(bid) = bid else { return Task::none() };
+            let yt = self.ytmusic.clone();
+            return Task::perform(super::blocking(move || crate::ytmusic::api::album(&yt, &bid)), move |r| {
+                Message::Done(super::Callback::new(move |app: &mut App| match r {
+                    Ok((album, tracks)) => {
+                        app.albums.insert(id, Load::Ready((album, tracks.clone())));
+                        app.add_tracks_to_playlist(uuid, tracks)
+                    }
+                    Err(e) => {
+                        app.notify_toast(crate::i18n::text("could_not_load_the_album", &[format!("{e:#}")]));
+                        Task::none()
+                    }
+                }))
+            });
+        }
         self.fetch(
             move |t| t.album(id),
             move |app, r| match r {
@@ -118,16 +142,123 @@ impl App {
         )
     }
 
-    /// Queue every track of an album, keeping the album's order.
-    pub(super) fn queue_album(&mut self, id: u64, next: bool) -> Task<Message> {
+    /// Queue a slice of tracks in order (playing next or appending to the queue).
+    pub(super) fn queue_tracks(&mut self, mut tracks: Vec<crate::tidal::Track>, next: bool) -> Task<Message> {
         self.menu = None;
-        let mut tracks = self.albums.get(&id).and_then(Load::ready).map(|(_, t)| t.clone()).unwrap_or_default();
-        // With nothing playing the first one added starts, so it must be the album's first.
+        if tracks.is_empty() {
+            return Task::none();
+        }
+        // With nothing playing the first one added starts, so it must be the list's first.
         if next && self.now.is_some() {
             tracks.reverse();
         }
         let tasks: Vec<_> = tracks.into_iter().map(|track| self.add_to_queue(track, next)).collect();
         Task::batch(tasks)
+    }
+
+    /// Queue every track of an album, loading it first if needed.
+    pub(super) fn queue_album(&mut self, id: u64, next: bool) -> Task<Message> {
+        self.menu = None;
+        if let Some((_, tracks)) = self.albums.get(&id).and_then(Load::ready) {
+            let tracks = tracks.clone();
+            return self.queue_tracks(tracks, next);
+        }
+        if crate::tidal::is_yt_id(id) {
+            let bid = self.lib_albums.iter().find(|a| a.id == id).and_then(|a| a.source_id.clone()).or_else(|| {
+                self.yt_search
+                    .values()
+                    .filter_map(Load::ready)
+                    .flat_map(|r| r.albums.iter())
+                    .find(|a| a.id == id)
+                    .and_then(|a| a.source_id.clone())
+            });
+            let Some(bid) = bid else { return Task::none() };
+            let yt = self.ytmusic.clone();
+            return Task::perform(super::blocking(move || crate::ytmusic::api::album(&yt, &bid)), move |r| {
+                Message::Done(super::Callback::new(move |app: &mut App| match r {
+                    Ok((mut album, mut tracks)) => {
+                        app.apply_overrides_to_album(&mut album);
+                        app.apply_overrides_to_tracks(&mut tracks);
+                        app.albums.insert(id, Load::Ready((album, tracks.clone())));
+                        app.queue_tracks(tracks, next)
+                    }
+                    Err(e) => {
+                        app.notify_toast(crate::i18n::text("could_not_load_the_album", &[format!("{e:#}")]));
+                        Task::none()
+                    }
+                }))
+            });
+        }
+        self.fetch(
+            move |t| t.album(id),
+            move |app, r| match r {
+                Ok((mut album, mut tracks)) => {
+                    app.apply_overrides_to_album(&mut album);
+                    app.apply_overrides_to_tracks(&mut tracks);
+                    app.albums.insert(id, Load::Ready((album, tracks.clone())));
+                    app.queue_tracks(tracks, next)
+                }
+                Err(e) => {
+                    app.notify_toast(crate::i18n::text("could_not_load_the_album", &[format!("{e:#}")]));
+                    Task::none()
+                }
+            },
+        )
+    }
+
+    /// Resolve a playlist's tracks (from cache, mixed store, or provider) and run `then`.
+    fn with_playlist_tracks(
+        &mut self,
+        pl: crate::tidal::Playlist,
+        then: impl FnOnce(&mut App, Vec<crate::tidal::Track>) -> Task<Message> + Send + 'static,
+    ) -> Task<Message> {
+        let u = pl.uuid.clone();
+        if let Some((_, tracks)) = self.playlists.get(&u).and_then(Load::ready) {
+            let tracks = tracks.clone();
+            return then(self, tracks);
+        }
+        if crate::mixed_playlists::is_mixed_id(&u) {
+            if let Some(mp) = self.mixed_playlists.iter().find(|x| x.id == u).cloned() {
+                let mut tracks = mp.tracks.clone();
+                self.apply_overrides_to_tracks(&mut tracks);
+                self.playlists.insert(u, Load::Ready((mp.to_playlist(), tracks.clone())));
+                return then(self, tracks);
+            }
+            return Task::none();
+        }
+        let src = if u.starts_with("yt:") { crate::tidal::Source::YtMusic } else { crate::tidal::Source::Tidal };
+        let provider = self.providers.get(src);
+        Task::perform(super::blocking(move || provider.fetch_playlist(&u)), move |r| {
+            Message::Done(super::Callback::new(move |app: &mut App| match r {
+                Ok((pl, mut tracks)) => {
+                    app.apply_overrides_to_tracks(&mut tracks);
+                    app.playlists.insert(pl.uuid.clone(), Load::Ready((pl, tracks.clone())));
+                    then(app, tracks)
+                }
+                Err(e) => {
+                    app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")]));
+                    Task::none()
+                }
+            }))
+        })
+    }
+
+    /// Shuffle and play a playlist (loading it first if needed).
+    pub(super) fn shuffle_playlist(&mut self, pl: crate::tidal::Playlist) -> Task<Message> {
+        self.menu = None;
+        self.with_playlist_tracks(pl, |app, tracks| app.play_shuffled(tracks))
+    }
+
+    /// Queue every track of a playlist (play next or append).
+    pub(super) fn queue_playlist(&mut self, pl: crate::tidal::Playlist, next: bool) -> Task<Message> {
+        self.menu = None;
+        self.with_playlist_tracks(pl, move |app, tracks| app.queue_tracks(tracks, next))
+    }
+
+    /// Add every track of `pl` to `target_uuid`, loading `pl` if needed.
+    pub(super) fn add_playlist_to_playlist(&mut self, pl: crate::tidal::Playlist, target_uuid: String) -> Task<Message> {
+        self.menu = None;
+        self.with_playlist_tracks(pl, move |app, tracks| app.add_tracks_to_playlist(target_uuid, tracks))
     }
 }
 

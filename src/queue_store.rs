@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::tidal::Track;
+use crate::tidal::{Source, Track};
 
 /// Long queues are cut to this many tracks (around the current one).
 const MAX_TRACKS: usize = 5000;
@@ -27,24 +27,31 @@ fn path() -> PathBuf {
     crate::config::config_dir().join("queue.json")
 }
 
-/// The saved queue, if any. `signed_in`: TIDAL tracks can play; otherwise
-/// only local files are kept.
-pub fn load(signed_in: bool) -> Option<SavedQueue> {
+/// The saved queue filtered by whichever sources are currently available.
+pub fn load_for(tidal_signed_in: bool, yt_enabled: bool) -> Option<SavedQueue> {
     let bytes = std::fs::read(path()).ok()?;
     let saved: SavedQueue = serde_json::from_slice(&bytes).ok()?;
-    let saved = keep_playable(saved, signed_in, |p| p.is_file());
+    let saved = keep_playable_for(saved, tidal_signed_in, yt_enabled, |p| p.is_file());
     (!saved.tracks.is_empty()).then_some(saved)
 }
 
 /// Drop what cannot play now and keep `index` on the same track (or the next one left).
+#[cfg(test)]
 fn keep_playable(saved: SavedQueue, signed_in: bool, exists: impl Fn(&std::path::Path) -> bool) -> SavedQueue {
+    keep_playable_for(saved, signed_in, false, exists)
+}
+
+fn keep_playable_for(saved: SavedQueue, tidal_signed_in: bool, yt_enabled: bool, exists: impl Fn(&std::path::Path) -> bool) -> SavedQueue {
     let mut index = 0;
     let mut position = 0.0;
     let mut tracks = Vec::with_capacity(saved.tracks.len());
-    for (i, track) in saved.tracks.into_iter().enumerate() {
-        let ok = match &track.local_path {
-            Some(p) => exists(p),
-            None => signed_in && track.streamable,
+    for (i, mut track) in saved.tracks.into_iter().enumerate() {
+        let src = track.effective_source();
+        track.source = src;
+        let ok = match src {
+            Source::Local => track.local_path.as_deref().is_some_and(&exists),
+            Source::Tidal => tidal_signed_in && track.streamable,
+            Source::YtMusic => yt_enabled && track.streamable && track.yt_video_id().is_some(),
         };
         if i == saved.index {
             index = tracks.len();
@@ -140,5 +147,50 @@ mod tests {
     #[test]
     fn fingerprint_changes_with_order() {
         assert_ne!(fingerprint([1, 2].into_iter()), fingerprint([2, 1].into_iter()));
+    }
+
+    #[test]
+    fn legacy_queue_json_without_source_field_migrates_cleanly() {
+        let legacy = r#"{
+            "tracks": [
+                {"id": 10, "title": "Tidal Song", "streamable": true},
+                {"id": 9223372036854775809, "title": "Local Song", "streamable": true, "local_path": "C:/m/a.flac"}
+            ],
+            "index": 1,
+            "position": 18.5
+        }"#;
+        let parsed: SavedQueue = serde_json::from_str(legacy).unwrap();
+        let kept = keep_playable_for(parsed, false, false, |_| true);
+        assert_eq!(kept.tracks.len(), 1);
+        assert_eq!(kept.tracks[0].source, Source::Local);
+        assert_eq!((kept.index, kept.position), (0, 18.5));
+    }
+
+    #[test]
+    fn mixed_queue_filters_by_source_availability_and_round_trips() {
+        let yt = Track {
+            id: crate::tidal::yt_hash_id("IluRBvnYMoY"),
+            title: "YT Song".into(),
+            streamable: true,
+            source: Source::YtMusic,
+            source_id: Some("IluRBvnYMoY".into()),
+            ..Default::default()
+        };
+        let saved = SavedQueue { tracks: vec![track(1, None), track(2, Some("a.flac")), yt.clone()], index: 2, position: 42.0 };
+        let encoded = serde_json::to_vec(&saved).unwrap();
+        let back: SavedQueue = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(back.tracks[2], yt);
+
+        // YT enabled, TIDAL signed out -> keeps Local + YT and tracks index/position.
+        let kept_yt = keep_playable_for(back.clone(), false, true, |_| true);
+        assert_eq!(kept_yt.tracks.len(), 2);
+        assert_eq!(kept_yt.tracks[0].effective_source(), Source::Local);
+        assert_eq!(kept_yt.tracks[1].effective_source(), Source::YtMusic);
+        assert_eq!((kept_yt.index, kept_yt.position), (1, 42.0));
+
+        // YT disabled -> drops YT track cleanly.
+        let kept_no_yt = keep_playable_for(back, true, false, |_| true);
+        assert_eq!(kept_no_yt.tracks.len(), 2);
+        assert!(kept_no_yt.tracks.iter().all(|t| !t.is_yt()));
     }
 }

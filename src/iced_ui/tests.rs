@@ -158,6 +158,7 @@ fn signed_in_catalogue_layouts_and_filtered_queue() {
         Load::Ready(SearchResults {
             top: Some(Item::Track(tracks[0].clone())),
             tracks: tracks.clone(),
+            videos: Vec::new(),
             albums: vec![album.clone()],
             artists: vec![artist.clone()],
             playlists: vec![playlist.clone()],
@@ -193,8 +194,8 @@ fn signed_in_catalogue_layouts_and_filtered_queue() {
         Page::MyPlaylists,
         Page::MyMixes,
         Page::Search("pista".into()),
-        Page::Album(album.id),
-        Page::Artist(artist.id),
+        Page::Album(album.item_id()),
+        Page::Artist(artist.item_id()),
         Page::Playlist(playlist.uuid),
         Page::Mix(mix.id),
         Page::Replay,
@@ -288,9 +289,9 @@ fn signed_in_catalogue_layouts_and_filtered_queue() {
     viewed.cover = Some("local:viewed.jpg".into());
     app.now.as_mut().unwrap().track.album.as_mut().unwrap().cover = Some("local:playing.jpg".into());
     app.albums.insert(viewed.id, Load::Ready((viewed.clone(), tracks)));
-    app.page = Page::Album(viewed.id);
+    app.page = Page::Album(viewed.item_id());
     assert_eq!(liquid_glass::scene_url(&app), viewed.cover(320));
-    app.page = Page::Album(0);
+    app.page = Page::Album(crate::tidal::ItemId::Empty);
     assert_eq!(liquid_glass::scene_url(&app), None);
     app.page = Page::MyAlbums;
     app.settings.lock().lib_grid.insert("albums".into(), true);
@@ -425,7 +426,7 @@ fn library_items_open_in_the_list_and_in_the_grid() {
             assert_eq!(app.page, Page::MyAlbums, "the grid unfolds the album in place");
             assert_eq!(app.expanded_album, Some(album.id));
         } else {
-            assert_eq!(app.page, Page::Album(album.id), "the list opens the album's page");
+            assert_eq!(app.page, Page::Album(album.item_id()), "the list opens the album's page");
         }
         // Its play button plays it, in both views.
         drop(app.update(Message::Navigate(Page::MyAlbums)));
@@ -435,7 +436,7 @@ fn library_items_open_in_the_list_and_in_the_grid() {
         drop(app.update(Message::Navigate(Page::MyArtists)));
         drop(app.update(Message::LibGrid("artists", grid)));
         drop(app.update(Message::OpenItem(Item::Artist(artist.clone()))));
-        assert_eq!(app.page, Page::Artist(artist.id), "grid {grid}");
+        assert_eq!(app.page, Page::Artist(artist.item_id()), "grid {grid}");
     }
     // Tracks: a card of the grid plays on through the Library from there.
     drop(app.update(Message::Navigate(Page::MyTracks)));
@@ -465,7 +466,7 @@ fn the_side_panel_close_button_closes_the_lyrics() {
             roman: Vec::new(),
         }),
     );
-    for page in [Page::MyAlbums, Page::Album(album.id)] {
+    for page in [Page::MyAlbums, Page::Album(album.item_id())] {
         drop(app.update(Message::Navigate(page.clone())));
         app.page_at = Instant::now() - Duration::from_secs(2);
         drop(app.update(Message::ToggleLyrics));
@@ -592,7 +593,7 @@ fn idle_frames_and_who_asks_for_them() {
 
     // Album page, paused.
     app.albums.insert(albums[0].id, Load::Ready((albums[0].clone(), tracks.clone())));
-    drop(app.update(Message::Navigate(Page::Album(albums[0].id))));
+    drop(app.update(Message::Navigate(Page::Album(albums[0].item_id()))));
     app.page_at = Instant::now() - Duration::from_secs(2);
     let _ = run_frames(&app, &renderer, &mut tree, 1500);
     let album_paused = report("album, paused", run_frames(&app, &renderer, &mut tree, 3000), 3.0);
@@ -719,11 +720,11 @@ fn caches_and_history_stay_bounded_after_much_browsing() {
     for round in 0..3u64 {
         for i in 0..200u64 {
             let id = 10_000 + round * 1000 + i;
-            drop(app.update(Message::Navigate(Page::Album(id))));
+            drop(app.update(Message::Navigate(Page::Album(id.into()))));
             // What a finished load leaves behind.
             app.albums.insert(id, Load::Ready((album.clone(), tracks.clone())));
             app.album_extra.insert(id, Load::Ready((Vec::new(), Vec::new())));
-            drop(app.update(Message::Navigate(Page::Artist(id))));
+            drop(app.update(Message::Navigate(Page::Artist(id.into()))));
             drop(app.update(Message::Navigate(Page::Mix(format!("mix-{id}")))));
             drop(app.update(Message::SearchInput(format!("query {id}"))));
             app.search.insert(format!("query {id}"), Load::Ready(SearchResults::default()));
@@ -752,7 +753,7 @@ fn caches_and_history_stay_bounded_after_much_browsing() {
     drop(app.update(Message::Back));
     drop(app.update(Message::Back));
     let Page::Album(id) = app.page.clone() else { panic!("two steps back is an album: {:?}", app.page) };
-    assert!(matches!(app.albums.get(&id), Some(Load::Ready(_))), "the album a Back reaches keeps its data");
+    assert!(matches!(app.albums.get(&id.to_u64()), Some(Load::Ready(_))), "the album a Back reaches keeps its data");
     // The playing track's lyrics are kept.
     let playing = app.now.as_ref().unwrap().track.id;
     app.lyrics.insert(playing, Load::Failed("none".into()));
@@ -768,19 +769,19 @@ fn caches_and_history_stay_bounded_after_much_browsing() {
 #[ignore = "requires an isolated profile (ABYSS_CONFIG_DIR, ABYSS_CACHE_DIR)"]
 fn back_and_forward_restore_where_the_page_was_scrolled() {
     let (mut app, _, album) = playing_app();
-    drop(app.update(Message::Navigate(Page::Album(album.id))));
+    drop(app.update(Message::Navigate(Page::Album(album.item_id()))));
     drop(app.update(Message::PageScrolled(640.0, 700.0)));
     drop(app.update(Message::Navigate(Page::MyTracks)));
     assert_eq!(app.page_scroll, 0.0, "a new page starts at the top");
     drop(app.update(Message::PageScrolled(120.0, 700.0)));
     drop(app.update(Message::Back));
-    assert_eq!(app.page, Page::Album(album.id));
+    assert_eq!(app.page, Page::Album(album.item_id()));
     assert_eq!(app.page_scroll, 640.0, "Back returns to where the album was");
     drop(app.update(Message::Forward));
     assert_eq!(app.page, Page::MyTracks);
     assert_eq!(app.page_scroll, 120.0, "and Forward to where the list was");
     // Visiting the album anew (not through the history) starts at its top.
-    drop(app.update(Message::Navigate(Page::Album(album.id))));
+    drop(app.update(Message::Navigate(Page::Album(album.item_id()))));
     assert_eq!(app.page_scroll, 0.0);
     // The mouse's back button goes the same way, and closes a menu left open.
     app.menu = Some((Point::new(300.0, 300.0), MenuTarget::Album(album.clone())));

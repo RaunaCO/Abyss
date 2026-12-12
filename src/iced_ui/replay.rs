@@ -10,19 +10,20 @@ use super::icons::Icon;
 use super::widgets::{self, cover, line, pill};
 use super::{blocking, theme, App, Callback, Dialog, Message};
 use crate::history::{civil_from_days, unix_now};
-use crate::shared::replay::{compute, fmt_listen, full_date, times, Period, Ranked, Stats};
+use crate::shared::replay::{compute_filtered, fmt_listen, full_date, period_delta_pct, times, Period, Ranked, Stats};
 use crate::shared::{Load, Page};
-use crate::tidal::{RowKind, Track};
+use crate::tidal::{RowKind, Source, Track};
 
 /// Songs listed before "Show all".
 const COLLAPSED: usize = 8;
 
-/// What the statistics were computed from: (entries, seconds of the last one, period, minute).
-pub type CacheKey = (usize, u64, Period, u64);
+/// What the statistics were computed from: (entries, seconds of the last one, period, source_filter, minute).
+pub type CacheKey = (usize, u64, Period, Option<Source>, u64);
 
 #[derive(Debug, Clone)]
 pub enum ReplayMsg {
     Period(Period),
+    SourceFilter(Option<Source>),
     PlayTop(usize),
     MakePlaylist,
     ToggleAll,
@@ -35,14 +36,14 @@ impl App {
     /// period changed (or once a minute, for the passing of days).
     pub(super) fn replay_stats(&self) -> Rc<Stats> {
         let last = self.history.last().map_or(0, |e| e.secs as u64);
-        let key = (self.history.len(), last, self.replay_period, unix_now() / 60);
+        let key = (self.history.len(), last, self.replay_period, self.replay_source_filter, unix_now() / 60);
         let mut cache = self.replay_cache.borrow_mut();
         if let Some((cached, stats)) = cache.as_ref() {
             if *cached == key {
                 return stats.clone();
             }
         }
-        let stats = Rc::new(compute(&self.history, self.replay_period));
+        let stats = Rc::new(compute_filtered(&self.history, self.replay_period, self.replay_source_filter));
         *cache = Some((key, stats.clone()));
         stats
     }
@@ -54,6 +55,12 @@ impl App {
                     self.replay_period = period;
                     self.replay_all_tracks = false;
                     return self.load_page_data();
+                }
+            }
+            ReplayMsg::SourceFilter(src) => {
+                if self.replay_source_filter != src {
+                    self.replay_source_filter = src;
+                    self.replay_all_tracks = false;
                 }
             }
             ReplayMsg::PlayTop(limit) => {
@@ -83,15 +90,35 @@ impl App {
             }
             ReplayMsg::MakePlaylist => {
                 let stats = self.replay_stats();
-                let ids: Vec<u64> = stats.top_tracks.iter().map(|r| r.id).collect();
-                if ids.is_empty() {
+                let tracks: Vec<crate::tidal::Track> = stats
+                    .top_tracks
+                    .iter()
+                    .map(|r| crate::tidal::Track {
+                        id: r.id,
+                        title: r.name.clone(),
+                        source: r.source,
+                        source_id: r.source_id.clone(),
+                        ..Default::default()
+                    })
+                    .collect();
+                if tracks.is_empty() {
                     self.notify_toast(crate::i18n::t("no_plays_in_this_period"));
                     return Task::none();
                 }
                 let today = full_date(stats.today);
                 let name = crate::i18n::text("replay.title_period", &[self.replay_period.label().to_string(), today.clone()]);
-                let about = crate::i18n::text("replay.playlist_description", &[ids.len().to_string(), full_date(stats.start_day), today]);
-                let task = self.open_dialog(Dialog::NewPlaylist { add: ids });
+                let about =
+                    crate::i18n::text("replay.playlist_description", &[tracks.len().to_string(), full_date(stats.start_day), today]);
+                let target = if tracks.iter().all(|t| t.is_tidal()) && self.signed_in {
+                    super::PlaylistTarget::Provider(crate::tidal::Source::Tidal)
+                } else if tracks.iter().all(|t| t.is_yt())
+                    && self.providers.capabilities_for(crate::tidal::Source::YtMusic, &self.settings.lock()).playlists_crud
+                {
+                    super::PlaylistTarget::Provider(crate::tidal::Source::YtMusic)
+                } else {
+                    super::PlaylistTarget::Mixed
+                };
+                let task = self.open_dialog(Dialog::NewPlaylist { add: tracks, target });
                 self.dlg_title = name;
                 self.dlg_desc = about;
                 return task;
@@ -334,6 +361,12 @@ fn header<'a>(app: &'a App, stats: &Stats, width: f32) -> Element<'a, Message> {
         action(crate::i18n::t("play_top_tracks"), Icon::Play, true, ReplayMsg::PlayTop(50)),
         action(crate::i18n::t("create_playlist"), Icon::Plus, false, ReplayMsg::MakePlaylist),
         action(crate::i18n::t("share_image"), Icon::Upload, false, ReplayMsg::ShareImage),
+        pill(
+            crate::i18n::t("replay.delete_stats"),
+            Some(Icon::Close),
+            false,
+            Some(Message::OpenDialog(Dialog::DeleteStats(crate::history::DeleteRange::Last30Days))),
+        ),
     ]
     .spacing(8)
     .wrap()
@@ -385,8 +418,41 @@ fn header<'a>(app: &'a App, stats: &Stats, width: f32) -> Element<'a, Message> {
         let t = text(crate::i18n::text(key, &[full_date(first)])).size(theme::TYPE_LABEL).color(theme::text_secondary());
         container(t).width(Length::Fill).align_x(if centered { alignment::Horizontal::Center } else { alignment::Horizontal::Left })
     });
+    // Source share & filter pills (always shown when listening spans any source).
+    let total_share_secs: u64 = stats.source_shares.iter().map(|(_, s, _)| *s).sum();
+    let source_bar: Option<Element<'a, Message>> = (!stats.source_shares.is_empty()).then(|| {
+        let mut pills: Vec<Element<'a, Message>> = vec![pill(
+            crate::i18n::t("library.source_all"),
+            None,
+            app.replay_source_filter.is_none(),
+            Some(Message::Replay(ReplayMsg::SourceFilter(None))),
+        )];
+        for &(src, secs, _) in &stats.source_shares {
+            let pct = if total_share_secs > 0 { ((secs as f64 / total_share_secs as f64) * 100.0).round() as u32 } else { 0 };
+            let label = format!("{} · {pct}%", app.providers.display_name_for(src));
+            pills.push(pill(label, None, app.replay_source_filter == Some(src), Some(Message::Replay(ReplayMsg::SourceFilter(Some(src))))));
+        }
+        let r = row(pills).spacing(8).wrap().vertical_spacing(6);
+        if centered {
+            container(r).center_x(Length::Fill).into()
+        } else {
+            r.into()
+        }
+    });
     // With the column's own 18 px, 22 px above; 16 below.
-    column![top, periods].push(coverage).spacing(14).padding(iced::Padding { top: 4.0, bottom: 16.0, ..Default::default() }).into()
+    column![top, periods]
+        .push(source_bar)
+        .push(coverage)
+        .spacing(14)
+        .padding(iced::Padding { top: 4.0, bottom: 16.0, ..Default::default() })
+        .into()
+}
+
+fn delta_suffix(current: u64, previous: Option<u64>) -> String {
+    let Some(prev) = previous else { return String::new() };
+    let Some(pct) = period_delta_pct(current, prev) else { return String::new() };
+    let sign = if pct > 0 { "+" } else { "" };
+    format!(" · {}", crate::i18n::text("replay.vs_prev", &[format!("{sign}{pct}%")]))
 }
 
 /// GPUI's `Part::Dashboard`: the top track beside the overview, the repeats
@@ -399,17 +465,18 @@ fn dashboard<'a>(app: &'a App, stats: &Stats, width: f32) -> Element<'a, Message
     let compact = section_w < 410.0;
     let stat_w = ((body_w - GAP) / 2.0).max(1.0);
     let days = (stats.today - stats.start_day + 1).max(1);
+    let plays_detail =
+        format!("{}{}", per_day(stats.plays as u64, days), delta_suffix(stats.plays as u64, stats.prev_plays.map(u64::from)));
+    let time_detail = format!(
+        "{}{}",
+        crate::i18n::text("minutes", &[(stats.total_secs / 60).to_string()]),
+        delta_suffix(stats.total_secs, stats.prev_secs)
+    );
     let overview = column![
         widgets::panel_heading(Icon::Stats, crate::i18n::t("overview"), None),
         pair(
-            stat(crate::i18n::t("plays"), stats.plays.to_string(), per_day(stats.plays as u64, days), None, stat_w),
-            stat(
-                crate::i18n::t("listening_time"),
-                fmt_listen(stats.total_secs),
-                crate::i18n::text("minutes", &[(stats.total_secs / 60).to_string()]),
-                None,
-                stat_w,
-            ),
+            stat(crate::i18n::t("plays"), stats.plays.to_string(), plays_detail, None, stat_w),
+            stat(crate::i18n::t("listening_time"), fmt_listen(stats.total_secs), time_detail, None, stat_w),
             true,
         ),
         pair(
@@ -486,9 +553,12 @@ fn dashboard<'a>(app: &'a App, stats: &Stats, width: f32) -> Element<'a, Message
     let artists: Vec<Tile> = stats
         .top_artists
         .iter()
-        .map(|r| (app.artist_pics.get(&r.id).and_then(Load::ready).cloned().flatten(), r, (r.id != 0).then_some(Page::Artist(r.id))))
+        .map(|r| {
+            let item = r.item_id();
+            (app.artist_pics.get(&r.id).and_then(Load::ready).cloned().flatten(), r, (!item.is_empty()).then_some(Page::Artist(item)))
+        })
         .collect();
-    let albums: Vec<Tile> = stats.top_albums.iter().map(|r| (r.cover.clone(), r, Some(Page::Album(r.id)))).collect();
+    let albums: Vec<Tile> = stats.top_albums.iter().map(|r| (r.cover.clone(), r, Some(Page::Album(r.item_id())))).collect();
 
     let note = container(text(crate::i18n::t("replay.counting_explanation")).size(11).color(theme::text_secondary()))
         .padding(iced::Padding { top: 14.0, ..Default::default() });

@@ -52,9 +52,9 @@ The installer and the zip also carry a build provenance attestation from GitHub.
 
 $section
 
-## Before you sign in with TIDAL
+## Before you sign in
 
-Abyss is an independent project. It is not made, supported or approved by TIDAL, and it signs in using identifiers that belong to TIDAL's own apps. TIDAL could suspend your account or block Abyss. Use it at your own risk. Playing only your own files never uses a TIDAL account. See [docs/LEGAL.md](https://github.com/RaunaCO/Abyss/blob/$Tag/docs/LEGAL.md).
+Abyss is an independent project. It is not made, supported or approved by TIDAL, Google or YouTube. For TIDAL it signs in using identifiers that belong to TIDAL's own apps, and TIDAL could suspend your account or block Abyss. YouTube Music (optional, off by default) is driven through a hidden web view and undocumented endpoints, which may breach YouTube's Terms of Service: use a secondary Google account. Use both at your own risk. Playing only your own files uses no account. See [docs/LEGAL.md](https://github.com/RaunaCO/Abyss/blob/$Tag/docs/LEGAL.md).
 "@
 
 $target = $(if ([IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path (Get-Location).Path $Out })

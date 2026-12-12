@@ -232,7 +232,7 @@ fn shots_covers() -> Vec<String> {
 /// Play the first album's tracks (the engine has no output in tests: the
 /// track stays "loading", which is what the bar shows on a skip too).
 pub(super) fn play_something(app: &mut App) {
-    drop(app.update(Message::Navigate(Page::Album(200))));
+    drop(app.update(Message::Navigate(Page::Album(200u64.into()))));
     drop(app.update(Message::PlayFrom(rows::Source::Page, 1)));
     drop(app.update(Message::Navigate(Page::Home)));
     app.page_at = Instant::now() - Duration::from_secs(2);

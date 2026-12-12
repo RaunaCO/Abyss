@@ -496,6 +496,16 @@ pub fn badge<'a>(label: &'a str, fg: Color, bg: Color) -> Element<'a, Message> {
         .into()
 }
 
+/// Subtle neutral source badge for YouTube Music tracks/albums/playlists.
+pub fn source_badge<'a>(source: crate::tidal::Source) -> Option<Element<'a, Message>> {
+    source.is_yt().then(|| badge(crate::i18n::t("ytmusic.badge"), theme::text_secondary(), theme::ink(0.10)))
+}
+
+/// Subtle neutral badge marking video results (music videos, live performances, covers).
+pub fn video_badge<'a>() -> Element<'a, Message> {
+    badge(crate::i18n::t("ytmusic.video_badge"), theme::text_secondary(), theme::ink(0.08))
+}
+
 pub fn explicit_badge<'a>() -> Element<'a, Message> {
     container(text(crate::i18n::t("e")).size(9).font(bold()).color(theme::bg()))
         .center(14)
@@ -660,6 +670,33 @@ pub fn swipe_indicator<'a>(swipe: f32) -> Option<Element<'a, Message>> {
     )
 }
 
+/// Singular or plural localized track count (`"1 track"` / `"{0} tracks"`).
+pub fn tracks_count_text(n: usize) -> String {
+    if n == 1 {
+        crate::i18n::t("1_track").to_string()
+    } else {
+        crate::i18n::text("tracks.count", &[n.to_string()])
+    }
+}
+
+/// Singular or plural localized track count with duration (`"1 track · 5:21"` / `"{0} tracks · 5:21"`).
+pub fn tracks_count_detail_text(n: usize, duration: &str) -> String {
+    if n == 1 {
+        crate::i18n::text("tracks.count_detail_one", &[duration.to_string()])
+    } else {
+        crate::i18n::text("tracks.count_detail", &[n.to_string(), duration.to_string()])
+    }
+}
+
+/// Singular or plural localized album count (`"1 album"` / `"{0} albums"`).
+pub fn albums_count_text(n: usize) -> String {
+    if n == 1 {
+        crate::i18n::t("1_album").to_string()
+    } else {
+        crate::i18n::text("albums.count", &[n.to_string()])
+    }
+}
+
 /// Title, subtitle, cover URL and round (artists) for a card.
 pub fn item_text(item: &Item) -> (String, String, Option<String>, bool) {
     match item {
@@ -667,7 +704,7 @@ pub fn item_text(item: &Item) -> (String, String, Option<String>, bool) {
         Item::Playlist(p) => (
             p.title.clone(),
             if p.creator.is_empty() {
-                crate::i18n::text("tracks.count", &[format!("{}", p.number_of_tracks)])
+                tracks_count_text(p.number_of_tracks as usize)
             } else {
                 crate::i18n::text("by", std::slice::from_ref(&p.creator))
             },
@@ -686,6 +723,7 @@ fn menu_of(item: &Item) -> Option<MenuTarget> {
     match item {
         Item::Album(a) => Some(MenuTarget::Album(a.clone())),
         Item::Artist(a) => Some(MenuTarget::Artist(a.clone())),
+        Item::Playlist(p) => Some(MenuTarget::Playlist(p.clone())),
         Item::Track(t) => Some(MenuTarget::Track(t.clone())),
         _ => None,
     }
@@ -733,6 +771,14 @@ fn catalogue_card<'a>(item: &Item, width: f32, rating: Option<(Element<'a, Messa
         _ => String::new(),
     };
     let explicit = matches!(item, Item::Album(a) if a.explicit) || matches!(item, Item::Track(t) if t.explicit);
+    let item_source = match item {
+        Item::Album(a) => a.effective_source(),
+        Item::Artist(a) => a.effective_source(),
+        Item::Playlist(p) => p.effective_source(),
+        Item::Track(t) => t.effective_source(),
+        _ => crate::tidal::Source::Tidal,
+    };
+    let is_yt = item_source.is_yt();
     let playable = !matches!(item, Item::Link(_) | Item::Promo(_));
     let art: Element<'a, Message> = if let Item::Link(_) = item {
         container(text(title.clone()).size(15).font(bold()).color(theme::text()))
@@ -777,8 +823,9 @@ fn catalogue_card<'a>(item: &Item, width: f32, rating: Option<(Element<'a, Messa
     };
     let name = line(title.clone(), scale::TYPE_SMALL, theme::text()).font(semibold()).underline_on_hover();
     let title_row = row![]
-        .push(if explicit { leave_room(name, 20.0) } else { name.into() })
+        .push(if explicit || is_yt { leave_room(name, if is_yt { 68.0 } else { 20.0 }) } else { name.into() })
         .push(explicit.then(explicit_badge))
+        .push(source_badge(item_source))
         .spacing(6)
         .align_y(Alignment::Center);
     let (visible_stars, hover_stars) = match rating {
@@ -792,10 +839,20 @@ fn catalogue_card<'a>(item: &Item, width: f32, rating: Option<(Element<'a, Messa
             .height(13)
             .align_y(Alignment::Center)
     });
+    let subtitle_el: Element<'a, Message> = match item {
+        Item::Playlist(p) if !p.creator.is_empty() => match p.creator_profile_id() {
+            Some(pid) => text_link(
+                line(subtitle, scale::TYPE_LABEL, theme::text_secondary()).underline_on_hover(),
+                Message::Navigate(crate::shared::Page::Profile(pid)),
+            ),
+            None => line(subtitle, scale::TYPE_LABEL, theme::text_secondary()).into(),
+        },
+        _ => line(subtitle, scale::TYPE_LABEL, theme::text_secondary()).into(),
+    };
     let body = column![
         art,
         // GPUI's caption: 12 px bold title, 11.5 px subtitle, 10 px bold year.
-        column![title_row, line(subtitle, scale::TYPE_LABEL, theme::text_secondary())].push(year_row).spacing(3)
+        column![title_row, subtitle_el].push(year_row).spacing(3)
     ]
     .spacing(7)
     .width(width);
@@ -830,11 +887,17 @@ pub fn stars<'a>(app: &App, id: u64, album: bool) -> Element<'a, Message> {
     stars_sized(app, id, album, 13.0)
 }
 
+/// Star rating inside list rows: always visible when rated, empty outline stars fade in on row hover.
+pub fn stars_row<'a>(app: &App, id: u64, album: bool) -> Element<'a, Message> {
+    let value = if album { app.ratings.get_album(id) } else { app.ratings.get(id) };
+    Element::new(Stars { id, album, value, size: 13.0, hide_unrated: true })
+}
+
 /// [`stars`] with each star `size` px square, as GPUI sizes them per place
 /// (13 in rows, 17 in headers, 15 and 12 in the unfolded album).
 pub fn stars_sized<'a>(app: &App, id: u64, album: bool, size: f32) -> Element<'a, Message> {
     let value = if album { app.ratings.get_album(id) } else { app.ratings.get(id) };
-    Element::new(Stars { id, album, value, size })
+    Element::new(Stars { id, album, value, size, hide_unrated: false })
 }
 
 struct Stars {
@@ -842,6 +905,7 @@ struct Stars {
     album: bool,
     value: u8,
     size: f32,
+    hide_unrated: bool,
 }
 
 #[derive(Default)]
@@ -959,7 +1023,12 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Stars {
     ) {
         use iced::advanced::svg::{Renderer as _, Svg};
         let bounds = layout.bounds();
-        let value = self.target(cursor, bounds, viewport).unwrap_or(self.value);
+        let hovered = self.target(cursor, bounds, viewport);
+        let value = hovered.unwrap_or(self.value);
+        let unrated_alpha = if self.hide_unrated && value == 0 { super::wash::phase().hover } else { 1.0 };
+        if unrated_alpha <= 0.002 {
+            return;
+        }
         for i in 0..5 {
             let (glyph, color) = if value >= (i + 1) * 2 {
                 (Icon::Star, theme::gold())
@@ -968,7 +1037,8 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Stars {
             } else {
                 (Icon::StarOutline, theme::text_dim())
             };
-            let color = super::wash::faded(color);
+            let mut color = super::wash::faded(color);
+            color.a *= unrated_alpha;
             if color.a > 0.002 {
                 let rect = iced::Rectangle { x: bounds.x + f32::from(i) * self.size, y: bounds.y, width: self.size, height: self.size };
                 renderer.draw_svg(Svg::new(super::icons::handle(glyph, self.size, 0.0)).color(color), rect, *viewport);
