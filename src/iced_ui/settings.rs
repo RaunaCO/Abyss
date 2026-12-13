@@ -1034,6 +1034,11 @@ fn account(app: &App) -> Element<'_, Message> {
                         actions = actions.push(small_button(crate::i18n::t("ytmusic.sign_out"), false, Message::YtSignOut));
                     } else {
                         actions = actions.push(small_button(crate::i18n::t("ytmusic.sign_in"), true, Message::YtSignIn));
+                        actions = actions.push(small_button(
+                            crate::i18n::t("ytmusic.reset_sign_in"),
+                            false,
+                            Message::OpenDialog(super::Dialog::ConfirmYtResetSignIn),
+                        ));
                     }
                     rows.push(
                         row![avatar, container(row_text(display, None)).width(Length::Fill), actions]
@@ -1107,14 +1112,33 @@ fn account(app: &App) -> Element<'_, Message> {
     iced::widget::Column::with_children(cards).spacing(GROUP_GAP).into()
 }
 
+pub(crate) fn update_row_action(state: Option<&super::UpdateState>, installed: bool) -> (String, Message) {
+    match state {
+        None => (crate::i18n::t("about.update_idle").to_string(), Message::CheckUpdates),
+        Some(super::UpdateState::Checking) => (crate::i18n::t("about.update_checking").to_string(), Message::CheckUpdates),
+        Some(super::UpdateState::UpToDate) => {
+            (crate::i18n::text("about.update_latest", &[env!("CARGO_PKG_VERSION").to_string()]), Message::CheckUpdates)
+        }
+        Some(super::UpdateState::Available(info)) if installed => {
+            (crate::i18n::text("about.update_newer_install", std::slice::from_ref(&info.version)), Message::InstallUpdate)
+        }
+        Some(super::UpdateState::Available(info)) => {
+            (crate::i18n::text("about.update_newer", std::slice::from_ref(&info.version)), Message::OpenUrl(info.html_url.clone()))
+        }
+        Some(super::UpdateState::Downloading(info)) => {
+            (crate::i18n::text("about.update_downloading", std::slice::from_ref(&info.version)), Message::CheckUpdates)
+        }
+        Some(super::UpdateState::Failed { install_failed: false, .. }) => {
+            (crate::i18n::t("about.update_failed").to_string(), Message::CheckUpdates)
+        }
+        Some(super::UpdateState::Failed { release_url, install_failed: true }) => {
+            (crate::i18n::t("about.update_install_failed").to_string(), Message::OpenUrl(release_url.clone()))
+        }
+    }
+}
+
 fn about(app: &App) -> Element<'_, Message> {
-    let update_desc = match &app.update_check {
-        None => crate::i18n::t("about.update_idle").to_string(),
-        Some(crate::shared::Load::Loading) => crate::i18n::t("about.update_checking").to_string(),
-        Some(crate::shared::Load::Ready(Some(v))) => crate::i18n::text("about.update_newer", std::slice::from_ref(v)),
-        Some(crate::shared::Load::Ready(None)) => crate::i18n::text("about.update_latest", &[env!("CARGO_PKG_VERSION").to_string()]),
-        Some(_) => crate::i18n::t("about.update_failed").to_string(),
-    };
+    let (update_desc, update_msg) = update_row_action(app.update_check.as_ref(), crate::updates::is_installed_copy());
     let header = row![
         iced::widget::image(super::images::logo()).width(56).height(56),
         // As GPUI: the version as the title, what the app is under it.
@@ -1128,7 +1152,7 @@ fn about(app: &App) -> Element<'_, Message> {
     .padding([16.0, ROW_X]);
     let data_dir = crate::config::config_dir().display().to_string();
     let help = vec![
-        action_row(crate::i18n::t("check_for_updates"), update_desc, Message::CheckUpdates),
+        action_row(crate::i18n::t("check_for_updates"), update_desc, update_msg),
         action_row(
             crate::i18n::t("about.report_problem"),
             crate::i18n::t("about.report_problem_desc").to_string(),
@@ -1199,4 +1223,42 @@ fn about(app: &App) -> Element<'_, Message> {
     ]
     .spacing(GROUP_GAP)
     .into()
+}
+
+#[cfg(test)]
+mod update_row_tests {
+    use super::update_row_action;
+    use crate::iced_ui::{Message, UpdateState};
+    use crate::updates::{ReleaseInfo, RELEASES_URL};
+
+    fn sample_release() -> ReleaseInfo {
+        ReleaseInfo {
+            version: "1.9.2".into(),
+            tag: "v1.9.2".into(),
+            html_url: "https://github.com/RaunaCO/Abyss/releases/tag/v1.9.2".into(),
+            setup_url: "https://github.com/RaunaCO/Abyss/releases/download/v1.9.2/Abyss-1.9.2-win-x64-setup.exe".into(),
+            sums_url: "https://github.com/RaunaCO/Abyss/releases/download/v1.9.2/SHA256SUMS.txt".into(),
+        }
+    }
+
+    #[test]
+    fn update_row_retries_check_on_check_error_and_opens_release_on_install_error() {
+        // Check failure: clicking retries CheckUpdates instead of opening a browser page.
+        let check_err = UpdateState::Failed { release_url: RELEASES_URL.into(), install_failed: false };
+        let (_, msg) = update_row_action(Some(&check_err), true);
+        assert!(matches!(msg, Message::CheckUpdates), "check error must retry CheckUpdates");
+
+        // Download / verification / install failure: clicking opens the release page.
+        let release = sample_release();
+        let install_err = UpdateState::Failed { release_url: release.html_url.clone(), install_failed: true };
+        let (_, msg) = update_row_action(Some(&install_err), true);
+        assert!(matches!(msg, Message::OpenUrl(ref u) if u == &release.html_url), "install error must open the release page");
+
+        // Available: installed copy installs in one click; portable copy opens the release page.
+        let avail = UpdateState::Available(release.clone());
+        let (_, msg_installed) = update_row_action(Some(&avail), true);
+        assert!(matches!(msg_installed, Message::InstallUpdate));
+        let (_, msg_portable) = update_row_action(Some(&avail), false);
+        assert!(matches!(msg_portable, Message::OpenUrl(ref u) if u == &release.html_url));
+    }
 }

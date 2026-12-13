@@ -24,6 +24,11 @@
 //! a click that never moved left it set and every later drag or resize was
 //! silently ignored.
 //!
+//! The same wrapper answers the end of the session (log-off, shutdown, an
+//! installer's Restart Manager), which winit ignores, and keeps a close sent
+//! from outside from destroying winit's hidden helper window (see
+//! `wrap_event_target`).
+//!
 //! Marks are in Iced's logical units (design px). The hit test converts the
 //! pointer with the window's DPI and the interface zoom, exactly as Iced lays
 //! out (`physical = logical × DPI/96 × zoom`). Marks inside a scrollable
@@ -350,6 +355,21 @@ fn edge(x: f32, y: f32, f: &Frame) -> Option<Hit> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const MAX_SURFACE: i32 = 8192;
 
+/// Windows asked whether the session may end (log-off, shutdown, or an
+/// installer's Restart Manager): save now, before it ends it.
+static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Windows announced the end of the session; the next wake-up saves.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn announce_session_ending() {
+    SESSION_ENDING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether Windows announced the end of the session since the last call.
+pub fn take_session_ending() -> bool {
+    SESSION_ENDING.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
 #[cfg(windows)]
 pub use native::install;
 
@@ -398,6 +418,9 @@ mod native {
     }
 
     const GWLP_WNDPROC: i32 = -4;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_QUERYENDSESSION: u32 = 0x0011;
+    const WM_ENDSESSION: u32 = 0x0016;
     const WM_NCHITTEST: u32 = 0x0084;
     const WM_GETMINMAXINFO: u32 = 0x0024;
     const WM_WINDOWPOSCHANGING: u32 = 0x0046;
@@ -429,10 +452,21 @@ mod native {
         fn GetDpiForWindow(hwnd: isize) -> u32;
         fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
         fn GetCursorPos(p: *mut Point) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn EnumThreadWindows(thread: u32, callback: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
+        fn GetClassNameW(hwnd: isize, class: *mut u16, max: i32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
     }
 
     /// winit's window procedure, which ours forwards to.
     static PREV: AtomicIsize = AtomicIsize::new(0);
+    /// The main window, where a close meant for the event target goes.
+    static MAIN: AtomicIsize = AtomicIsize::new(0);
+    /// The procedure of winit's event target window, which ours forwards to.
+    static TARGET_PREV: AtomicIsize = AtomicIsize::new(0);
 
     /// The user is moving or resizing the window (the system's modal loop).
     static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
@@ -451,12 +485,17 @@ mod native {
         grab: Option<(i32, i32)>,
     }
 
-    /// Wrap the main window's procedure (once; later calls do nothing). Call
-    /// it on the window's own thread.
+    /// The class of winit's hidden helper window (one per event loop thread).
+    const EVENT_TARGET_CLASS: &str = "Winit Thread Event Target";
+
+    /// Wrap the main window's procedure, and winit's event target's (once;
+    /// later calls do nothing). Call it on the window's own thread.
     pub fn install(hwnd: isize) {
         if hwnd == 0 || PREV.load(Ordering::Acquire) != 0 {
             return;
         }
+        MAIN.store(hwnd, Ordering::Release);
+        wrap_event_target();
         // SAFETY: `hwnd` is this process's live main window; `proc` matches
         // WNDPROC and forwards everything it does not answer to the previous one,
         // which is stored before any message can reach `proc` (same thread).
@@ -502,9 +541,83 @@ mod native {
         crate::iced_ui::motion::set_refresh_hz(hz);
     }
 
+    /// winit's event loop has a hidden helper window: a top-level window that
+    /// is visible (so it gets `WM_PAINT`) and owned by no one, so other
+    /// processes take it for one of Abyss's windows. The Restart Manager (an
+    /// installer's "close the applications") sends `WM_CLOSE` to every
+    /// top-level window, and `Process.CloseMainWindow` may pick this one.
+    /// winit leaves `WM_CLOSE` to `DefWindowProc`, which destroys the window,
+    /// and with it the channel Iced delivers every message and task through:
+    /// the close then never reaches `CloseRequested`, nor does any later one,
+    /// and Abyss keeps running. Ours sends the close to the main window
+    /// instead and never lets the helper be destroyed by it.
+    fn wrap_event_target() {
+        if TARGET_PREV.load(Ordering::Acquire) != 0 {
+            // Wrapped already: a second wrap would forward to itself.
+            return;
+        }
+        unsafe extern "system" fn visit(hwnd: isize, _: isize) -> i32 {
+            let mut class = [0u16; 64];
+            // SAFETY: `hwnd` comes from EnumThreadWindows; the buffer outlives the call.
+            let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+            if String::from_utf16_lossy(&class[..len.max(0) as usize]) != EVENT_TARGET_CLASS {
+                return 1;
+            }
+            let ours = target_proc as unsafe extern "system" fn(isize, u32, usize, isize) -> isize as usize as isize;
+            // SAFETY: `hwnd` is winit's live helper window on this thread;
+            // `target_proc` matches WNDPROC and forwards everything else to
+            // the previous procedure, stored before this thread can dispatch
+            // another message to it.
+            let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours) };
+            if prev == 0 {
+                log::warn!("chrome: could not wrap winit's event target; an outside close may stop the interface");
+            } else {
+                TARGET_PREV.store(prev, Ordering::Release);
+            }
+            0
+        }
+        // SAFETY: plain enumeration of this thread's top-level windows.
+        unsafe { EnumThreadWindows(GetCurrentThreadId(), visit, 0) };
+    }
+
+    unsafe extern "system" fn target_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+        if msg == WM_CLOSE {
+            let main = MAIN.load(Ordering::Acquire);
+            if main != 0 {
+                log::info!("close request at winit's event target: passed on to the window");
+                // SAFETY: posting to our own window; a stale handle only fails.
+                unsafe { PostMessageW(main, WM_CLOSE, 0, 0) };
+            }
+            return 0;
+        }
+        // SAFETY: forwarding the system's own arguments to winit's procedure
+        // (stored before `target_proc` was installed).
+        unsafe { CallWindowProcW(TARGET_PREV.load(Ordering::Acquire), hwnd, msg, wparam, lparam) }
+    }
+
     unsafe extern "system" fn proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
         let prev = PREV.load(Ordering::Acquire);
         match msg {
+            // Log-off, shutdown, or the Restart Manager closing Abyss for an
+            // installer (`ENDSESSION_CLOSEAPP` in `lparam`). winit answers
+            // neither, so the session ended with nothing saved, and the
+            // Restart Manager waited 30 s and gave up.
+            WM_QUERYENDSESSION => {
+                log::info!("session ending (flags {lparam:#x}): saving");
+                // Save now, from the interface's own loop: once the session
+                // really ends, Windows may stop the process at any moment.
+                super::announce_session_ending();
+                crate::iced_ui::wake();
+                return 1;
+            }
+            WM_ENDSESSION => {
+                if wparam != 0 {
+                    // It ends: close as the close button does (save, then exit).
+                    // SAFETY: posting to our own live window.
+                    unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+                }
+                return 0;
+            }
             WM_NCHITTEST => {
                 // SAFETY: called by the system for our live window.
                 return unsafe { hit_test(hwnd, lparam) };

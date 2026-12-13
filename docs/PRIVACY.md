@@ -18,7 +18,7 @@ service as a direct consequence of something you use.
 | `music.163.com` (NetEase, China) | External lyrics enabled; before LRCLIB for CJK metadata, otherwise after TIDAL | Track title and first artist |
 | `api.lyrics.ovh` | Same condition, last fallback | First artist and track title |
 | `ws.audioscrobbler.com` (Last.fm) | Only after you connect a Last.fm account and while scrobbling is on; the history sync is manual | Your Last.fm session key, and for each listen the artist, title, album, length and start time. "Now playing" is sent when a track starts. Local music is included. |
-| `api.github.com` | Only when you click *Check for updates* in Settings > About | Nothing but the request itself (User-Agent and IP address) |
+| `api.github.com`, `github.com` (and GitHub's release asset CDN) | Only when you click *Check for updates* in Settings > About, and again if you click to download an update | Nothing but the request itself (User-Agent and IP address); downloading fetches the release installer and `SHA256SUMS.txt` |
 | Discord desktop app (local pipe `\\.\pipe\discord-ipc-N`) | While playing, if the Discord setting is on and Discord is running | Title, artist, album, artwork URL, start/end time, a link to the track on TIDAL or YouTube Music (none for local files) |
 
 Every request carries the User-Agent `Abyss/<version>

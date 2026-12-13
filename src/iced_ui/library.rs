@@ -461,6 +461,7 @@ impl App {
             tasks.push(self.toggle_now_playing());
         }
         self.filter.clear();
+        self.artist_source_filter = super::ArtistSourceFilter::All;
         self.page_at = Instant::now();
         self.page_scroll = 0.0;
         if lib_section(&self.page).is_some() {
@@ -820,6 +821,76 @@ impl App {
         let shaped: Vec<&ArtistPage> = shaped.iter().collect();
         if let Some(page) = crate::identity::merge_pages(&shaped) {
             self.artist_merged.insert(id, (stamp, page));
+        }
+    }
+
+    /// Available source selector options for artist `id`, ordered consistently
+    /// (`All · TIDAL · YouTube Music · Local · In Abyss`). Empty when the artist
+    /// only has one source.
+    pub fn artist_source_options(&self, id: u64) -> Vec<super::ArtistSourceFilter> {
+        artist_source_options_for_members(&self.artist_members(id))
+    }
+
+    /// Active filter clamped to the options available for artist `id`.
+    pub fn active_artist_filter(&self, id: u64) -> super::ArtistSourceFilter {
+        let opts = self.artist_source_options(id);
+        if opts.contains(&self.artist_source_filter) {
+            self.artist_source_filter
+        } else {
+            super::ArtistSourceFilter::All
+        }
+    }
+
+    /// Resolve the artist page to render (and play from) for artist `id` under `filter`.
+    /// When a specific source is chosen, builds from that source's own `self.artists`
+    /// entries (merging multiple members of the same source via `identity::merge_pages`),
+    /// never by filtering the cross-source merged page.
+    pub fn artist_page_for_filter(&self, id: u64, filter: super::ArtistSourceFilter) -> Option<ArtistPage> {
+        let members = self.artist_members(id);
+        match filter {
+            super::ArtistSourceFilter::All => {
+                if let Some((_, merged)) = self.artist_merged.get(&id) {
+                    return Some(merged.clone());
+                }
+                if members.len() >= 2 {
+                    let ready: Vec<&ArtistPage> = members.iter().filter_map(|m| self.artists.get(&m.id).and_then(Load::ready)).collect();
+                    if let Some(p) = merge_shaped_artist_pages(&ready, &self.yt_shapes) {
+                        return Some(p);
+                    }
+                }
+                self.artists.get(&id).and_then(Load::ready).cloned()
+            }
+            super::ArtistSourceFilter::InAbyss => {
+                let ready: Vec<&ArtistPage> = members
+                    .iter()
+                    .filter(|m| crate::overlay::is_virtual_artist_id(m.id))
+                    .filter_map(|m| self.artists.get(&m.id).and_then(Load::ready))
+                    .collect();
+                merge_shaped_artist_pages(&ready, &self.yt_shapes)
+            }
+            super::ArtistSourceFilter::Source(src) => {
+                let ready: Vec<&ArtistPage> = members
+                    .iter()
+                    .filter(|m| !crate::overlay::is_virtual_artist_id(m.id) && m.effective_source() == src)
+                    .filter_map(|m| self.artists.get(&m.id).and_then(Load::ready))
+                    .collect();
+                merge_shaped_artist_pages(&ready, &self.yt_shapes)
+            }
+        }
+    }
+
+    /// First member's `Load` state matching `filter` (used when that source's page is still loading/failed).
+    pub fn artist_filter_load_state(&self, id: u64, filter: super::ArtistSourceFilter) -> Option<&Load<ArtistPage>> {
+        let members = self.artist_members(id);
+        match filter {
+            super::ArtistSourceFilter::All => self.artists.get(&id),
+            super::ArtistSourceFilter::InAbyss => {
+                members.iter().find(|m| crate::overlay::is_virtual_artist_id(m.id)).and_then(|m| self.artists.get(&m.id))
+            }
+            super::ArtistSourceFilter::Source(src) => members
+                .iter()
+                .find(|m| !crate::overlay::is_virtual_artist_id(m.id) && m.effective_source() == src)
+                .and_then(|m| self.artists.get(&m.id)),
         }
     }
 
@@ -1351,10 +1422,26 @@ impl App {
             Page::Album(id) => self.albums.get(&id.to_u64()).and_then(Load::ready).map(|(_, t)| t.clone()).unwrap_or_default(),
             Page::Playlist(u) => self.playlists.get(u).and_then(Load::ready).map(|(_, t)| t.clone()).unwrap_or_default(),
             Page::Mix(m) => self.mixes.get(m).and_then(Load::ready).map(|(_, t)| t.clone()).unwrap_or_default(),
-            Page::Artist(id) => match self.artist_merged.get(&id.to_u64()) {
-                Some((_, p)) => p.top_tracks.clone(),
-                None => self.artists.get(&id.to_u64()).and_then(Load::ready).map(|p| p.top_tracks.clone()).unwrap_or_default(),
-            },
+            Page::Artist(id) => {
+                let uid = id.to_u64();
+                let filter = self.active_artist_filter(uid);
+                let members = self.artist_members(uid);
+                let is_pure_custom = crate::overlay::is_virtual_artist_id(uid) && members.len() <= 1;
+                if is_pure_custom || filter == super::ArtistSourceFilter::InAbyss {
+                    let cid = if is_pure_custom {
+                        Some(uid)
+                    } else {
+                        members.iter().find(|m| crate::overlay::is_virtual_artist_id(m.id)).map(|m| m.id)
+                    };
+                    if let Some(cid) = cid {
+                        let all = self.custom_artist_tracks(cid);
+                        if !all.is_empty() {
+                            return all;
+                        }
+                    }
+                }
+                self.artist_page_for_filter(uid, filter).map(|p| p.top_tracks).unwrap_or_default()
+            }
             // The whole Library, also under a filter: it only hides rows (as in GPUI).
             Page::MyTracks => self.lib_tracks.clone(),
             Page::Search(q) => self.search.get(q).and_then(Load::ready).map(|r| r.tracks.clone()).unwrap_or_default(),
@@ -2173,7 +2260,7 @@ impl App {
         for (idx, t) in tracks.iter().enumerate() {
             let raw = self.raw_track_of(t);
             self.raw_tracks.insert(raw.id, raw.clone());
-            self.saved_tracks.insert(raw);
+            self.saved_tracks.insert_for_album(raw);
 
             let mut ov = self.metadata_overrides.get(t.id).cloned().unwrap_or_default();
             ov.album = Some(album_title.clone());
@@ -2573,7 +2660,7 @@ impl App {
                 for (idx, t) in chosen.iter().enumerate() {
                     let raw = self.raw_track_of(t);
                     self.raw_tracks.insert(raw.id, raw.clone());
-                    self.saved_tracks.insert(raw);
+                    self.saved_tracks.insert_for_album(raw);
                     let mut ov = self.metadata_overrides.get(t.id).cloned().unwrap_or_default();
                     ov.album = Some(album_title.clone());
                     if !artist_name.is_empty() {
@@ -2604,12 +2691,92 @@ impl App {
 
     pub fn remove_track_from_virtual_album_ui(&mut self, album_id: u64, track_id: u64) -> Task<Message> {
         if crate::overlay::remove_track_from_virtual_album(track_id, &mut self.metadata_overrides) {
+            // A track that was here only for the album leaves Abyss with it.
+            if self.saved_tracks.is_album_only(track_id) {
+                if let Some(track) = self.saved_tracks.tracks.get(&track_id).cloned() {
+                    if self.track_in_provider_library(&track).is_none() {
+                        self.metadata_overrides.reset(track_id);
+                    }
+                }
+                self.saved_tracks.remove(track_id);
+                self.saved_tracks.save();
+            }
             self.metadata_overrides.save();
             self.refresh_overridden_tracks(&[track_id]);
             self.notify_toast(crate::i18n::t("artist.track_removed_from_album"));
             if !self.virtual_album_ids.contains(&album_id) && self.page == Page::Album(crate::tidal::ItemId::Virtual(album_id)) {
                 return self.set_library_cat("albums");
             }
+        }
+        Task::none()
+    }
+
+    pub fn virtual_album_track_count(&self, album_id: u64) -> usize {
+        self.albums.get(&album_id).and_then(Load::ready).map(|(_, ts)| ts.len()).unwrap_or(0)
+    }
+
+    /// Close the YouTube Music WebView2 window, erase its persistent browser
+    /// profile and cache, and reopen a clean sign-in window.
+    pub fn reset_yt_sign_in(&mut self) -> Task<Message> {
+        let yt = self.ytmusic.clone();
+        if self.now.as_ref().is_some_and(|n| n.track.is_yt()) {
+            self.ytmusic.stop();
+            self.now = None;
+            self.snap.paused = true;
+        }
+        self.queue.retain(|q| !q.track.is_yt());
+        {
+            let mut s = self.settings.lock();
+            s.ytmusic_enabled = true;
+            s.ytmusic_signed_in = false;
+            s.ytmusic_account_key = None;
+            s.ytmusic_account = None;
+            s.ytmusic_picture = None;
+            s.save();
+        }
+        self.clear_yt_likes();
+        self.yt_tracks = Load::Idle;
+        self.yt_albums = Load::Idle;
+        self.yt_artists = Load::Idle;
+        self.yt_playlists = Load::Idle;
+        self.yt_search.clear();
+        self.rebuild_library();
+        Task::perform(super::blocking(move || yt.clear_data()), |res| {
+            Message::Done(Callback::new(move |app: &mut App| {
+                match res {
+                    Ok(()) => match app.ytmusic.show_sign_in() {
+                        Ok(()) => app.notify_toast(crate::i18n::t("ytmusic.sign_in_prompt")),
+                        Err(e) => app.notify_toast(format!("{e:#}")),
+                    },
+                    Err(e) => app.notify_toast(crate::i18n::text("error", &[format!("{e:#}")])),
+                }
+                Task::none()
+            }))
+        })
+    }
+
+    pub fn delete_virtual_album_ui(&mut self, album: Album, also_delete_tracks: bool) -> Task<Message> {
+        let member_ids: Vec<u64> =
+            self.albums.get(&album.id).and_then(Load::ready).map(|(_, ts)| ts.iter().map(|t| t.id).collect()).unwrap_or_default();
+        let album_artist = album.artists.first().map(|a| a.name.clone()).unwrap_or_default();
+        let affected = crate::overlay::delete_virtual_album(
+            album.id,
+            &album.title,
+            &album_artist,
+            &member_ids,
+            also_delete_tracks,
+            &mut self.saved_tracks,
+            &mut self.metadata_overrides,
+            &mut self.custom_artists,
+        );
+        self.saved_tracks.save();
+        self.metadata_overrides.save();
+        self.custom_artists.save();
+        self.refresh_overridden_tracks(&affected);
+        let toast_key = if also_delete_tracks { "overlay.album_and_tracks_deleted_toast" } else { "overlay.album_deleted_toast" };
+        self.notify_toast(crate::i18n::text(toast_key, std::slice::from_ref(&album.title)));
+        if self.page == Page::Album(crate::tidal::ItemId::Virtual(album.id)) {
+            return self.set_library_cat("albums");
         }
         Task::none()
     }
@@ -2814,6 +2981,7 @@ impl App {
             self.albums.insert(va_id, Load::Ready(page));
         }
         self.virtual_album_map = track_to_va;
+        self.saved_tracks.adopt_album_members(&self.virtual_album_map);
 
         // Replace stale custom (virtual) artist pages in `self.artists`.
         for old_id in self.virtual_artist_ids.drain() {
@@ -2854,7 +3022,10 @@ impl App {
         every_track.extend(self.yt_tracks.ready().cloned().unwrap_or_default());
         let mut seen_ids: std::collections::HashSet<u64> = every_track.iter().map(|t| t.id).collect();
         for st in saved_overlaid {
-            if seen_ids.insert(st.id) {
+            // Saved only to build an album and not hearted: it lives in the album, not in the song list.
+            let in_album_only =
+                self.saved_tracks.is_album_only(st.id) && self.virtual_album_map.contains_key(&st.id) && !self.fav_ids.contains(&st.id);
+            if !in_album_only && seen_ids.insert(st.id) {
                 every_track.push(st);
             }
         }
@@ -3364,6 +3535,7 @@ impl App {
                 return self.submit_move_album_to_artist(album_id, album_title, old_artist, false);
             }
             Dialog::SignOut => self.sign_out(),
+            Dialog::ConfirmYtResetSignIn => self.reset_yt_sign_in(),
             Dialog::DeleteStats(range) => {
                 let now = crate::history::unix_now();
                 let off = crate::history::local_offset();
@@ -3390,6 +3562,7 @@ impl App {
                     self.toggle_favorite_album(&album)
                 }
                 RemoveKind::Unfollow(artist) if self.fav_artist_ids.contains(&artist.id) => self.toggle_favorite_artist(&artist),
+                RemoveKind::VirtualAlbum { album, delete_tracks, .. } => self.delete_virtual_album_ui(album, delete_tracks),
                 _ => Task::none(),
             },
         };
@@ -4060,6 +4233,67 @@ pub(super) fn yt_playlist_retry_decision(just_created: bool, attempt: u8, err_ms
     PlaylistLoadAction::Retry { next_attempt: attempt + 1, delay: YT_NEW_PLAYLIST_RETRY_DELAY }
 }
 
+/// Pure helper computing the ordered source selector options for a set of artist members.
+/// Returns empty when the artist belongs to at most one source bucket.
+pub fn artist_source_options_for_members(members: &[Artist]) -> Vec<super::ArtistSourceFilter> {
+    let mut has_tidal = false;
+    let mut has_yt = false;
+    let mut has_local = false;
+    let mut has_abyss = false;
+    for m in members {
+        if crate::overlay::is_virtual_artist_id(m.id) {
+            has_abyss = true;
+        } else {
+            match m.effective_source() {
+                crate::tidal::Source::Tidal => has_tidal = true,
+                crate::tidal::Source::YtMusic => has_yt = true,
+                crate::tidal::Source::Local => has_local = true,
+            }
+        }
+    }
+    let mut buckets = Vec::new();
+    if has_tidal {
+        buckets.push(super::ArtistSourceFilter::Source(crate::tidal::Source::Tidal));
+    }
+    if has_yt {
+        buckets.push(super::ArtistSourceFilter::Source(crate::tidal::Source::YtMusic));
+    }
+    if has_local {
+        buckets.push(super::ArtistSourceFilter::Source(crate::tidal::Source::Local));
+    }
+    if has_abyss {
+        buckets.push(super::ArtistSourceFilter::InAbyss);
+    }
+    if buckets.len() <= 1 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(buckets.len() + 1);
+    out.push(super::ArtistSourceFilter::All);
+    out.extend(buckets);
+    out
+}
+
+fn merge_shaped_artist_pages(ready: &[&ArtistPage], yt_shapes: &crate::identity::Shapes) -> Option<ArtistPage> {
+    if ready.is_empty() {
+        return None;
+    }
+    if ready.len() == 1 {
+        return Some(ready[0].clone());
+    }
+    let shaped: Vec<ArtistPage> = ready
+        .iter()
+        .map(|p| {
+            let mut p = (*p).clone();
+            for list in [&mut p.albums, &mut p.singles, &mut p.appears_on] {
+                *list = std::mem::take(list).into_iter().map(|a| crate::identity::with_shape(a, yt_shapes)).collect();
+            }
+            p
+        })
+        .collect();
+    let refs: Vec<&ArtistPage> = shaped.iter().collect();
+    crate::identity::merge_pages(&refs)
+}
+
 #[cfg(test)]
 mod index_tests {
     use super::{
@@ -4373,5 +4607,30 @@ mod index_tests {
         let yt_saved_other = yt_playlist_fixture("yt:VLPL2", "Friend's", false);
         assert!(playlist_is_editable(&yt_own, me));
         assert!(!playlist_is_editable(&yt_saved_other, me));
+    }
+
+    #[test]
+    fn artist_source_options_hides_single_source_and_orders_multi_source() {
+        use crate::tidal::{Artist, Source};
+        let tidal = Artist { id: 1, name: "Mili".into(), picture: None, source: Source::Tidal, source_id: None };
+        let yt = Artist { id: 2, name: "Mili".into(), picture: None, source: Source::YtMusic, source_id: Some("UC123".into()) };
+        let custom = Artist {
+            id: crate::overlay::virtual_artist_id("mili"),
+            name: "Mili".into(),
+            picture: None,
+            source: Source::Tidal,
+            source_id: None,
+        };
+        assert!(super::artist_source_options_for_members(std::slice::from_ref(&tidal)).is_empty());
+        assert!(super::artist_source_options_for_members(&[tidal.clone(), Artist { id: 3, ..tidal.clone() }]).is_empty());
+        assert_eq!(
+            super::artist_source_options_for_members(&[yt.clone(), custom.clone(), tidal.clone()]),
+            vec![
+                super::super::ArtistSourceFilter::All,
+                super::super::ArtistSourceFilter::Source(Source::Tidal),
+                super::super::ArtistSourceFilter::Source(Source::YtMusic),
+                super::super::ArtistSourceFilter::InAbyss,
+            ]
+        );
     }
 }

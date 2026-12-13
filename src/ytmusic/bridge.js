@@ -1,4 +1,7 @@
 (() => {
+  // Never execute on Google sign-in pages (accounts.google.com) or nested iframes:
+  // Abyss's bridge only controls the top-level music.youtube.com document.
+  if (window.top !== window || window.location.hostname !== "music.youtube.com") return;
   if (window.__ABYSS_YTM__ && window.__ABYSS_YTM__.version === 1) return;
 
   const VERSION = 1;

@@ -7,7 +7,56 @@ Release plan: **0.8.0** feature complete → **0.9.0** beta (real-world testing,
 fixes only) → **1.0.0** stable. Public distribution is on hold until the legal
 questions in [docs/LEGAL.md](docs/LEGAL.md) are resolved.
 
-## [Unreleased]
+## [1.9.1]
+
+- **Making an album no longer fills your song list.** Videos and tracks added
+  to Abyss only to build an album now show inside that album, not among your
+  songs, unless you heart them or save them with *Save to Abyss*. Removing one
+  from the album removes it from Abyss; *Delete album only* still keeps the
+  songs. Albums made before this change are treated the same way.
+- **Abyss closes when an installer or Windows asks it to.** Installing an
+  update over a running Abyss failed ("some applications could not be shut
+  down") and Abyss kept running. The installer's Restart Manager sends a
+  close to every top-level window, and winit's hidden helper window let it
+  destroy that window, through which the interface gets its messages.
+  After that no close could reach Abyss, not even its own window's. The helper
+  now passes the close to the main window and stays alive. Abyss also answers
+  log-off, shutdown and the Restart Manager: it saves the queue, the listening
+  history and waiting ratings when Windows announces the end of the session,
+  then closes as with its close button (without stopping YouTube Music audio
+  unless the app actually closes).
+- **One-click updater.** Clicking *Check for updates* in Settings > About when
+  a newer version is found now downloads `Abyss-<v>-win-x64-setup.exe` and
+  `SHA256SUMS.txt` from the GitHub release, verifies the SHA-256 digest
+  (deleting the file on mismatch or missing entry), runs the installer silently
+  with a progress bar, saves and exits, and reopens Abyss once finished.
+  Portable copies open the release page instead; check errors retry on click,
+  and download or install errors show inline and open the release page.
+- **Delete virtual albums.** Albums created in Abyss from saved videos/tracks
+  can now be deleted from their context menu and album page header with a
+  confirmation offering two choices: delete only the album (keeping the saved
+  tracks with their title/artist edits) or delete the album and its saved
+  tracks from Abyss. Remote accounts are never modified.
+- **Unified artist profile with source selector.** Merged artist pages now show
+  a single *Albums*, *EPs & Singles*, and *Appears on* shelf across all sources
+  instead of per-source splits, plus a sliding segmented selector at the top
+  (*All · TIDAL · YouTube Music · In Abyss*, hidden when an artist only has one
+  source). Choosing a source loads that source's own artist page and updates
+  Play / Shuffle (`page_tracks`), resetting to *All* when opening another
+  artist.
+- **Two-step onboarding for everyone.** The welcome guide is now two steps:
+  (1) welcome and language, and (2) *Where is your music?* with three source
+  cards (**TIDAL**, **YouTube Music**, **Music on this PC**) showing live
+  connection status and the TIDAL device code inline inside its card. The same
+  three cards are reused on the sign-in screen when no source is connected, and
+  finishing the guide sets `preferred_service` from the connected sources
+  without dropping TIDAL on restart.
+- **YouTube Music sign-in hardening and reset.** Abyss's YouTube Music bridge
+  script and hidden-mode asset blocker no longer run on `accounts.google.com`
+  or nested iframes. Settings and the onboarding card now offer *Trouble
+  signing in? Reset sign-in* (with confirmation) to close the YouTube Music
+  window, wipe its browser profile and cookies, and reopen a clean sign-in
+  window, and clarify that free Google accounts work alongside Premium.
 
 ## [1.9.0]
 

@@ -450,6 +450,33 @@ fn library_items_open_in_the_list_and_in_the_grid() {
     drop(app.update(Message::LibGrid("artists", true)));
 }
 
+/// Log-off, shutdown or an installer's Restart Manager: Windows announces the
+/// end of the session, and Abyss saves what the close button saves (1.9.1).
+#[test]
+#[ignore = "requires an isolated profile (ABYSS_CONFIG_DIR, ABYSS_CACHE_DIR)"]
+fn the_end_of_the_session_saves_the_queue_like_the_close_button() {
+    let (mut app, tracks, _) = playing_app();
+    let _ = std::fs::remove_file(crate::config::config_dir().join("queue.json"));
+    // The saved queue was read (boot's task, dropped here) and nothing is on disk.
+    app.queue_restoring = false;
+    app.queue_saved = (0, 0, 0);
+    app.ended = false;
+    app.snap.position = 42.5;
+    winhit::announce_session_ending();
+    drop(app.update(Message::Wake));
+    let saved = crate::queue_store::load_for(true, false).expect("the session's end saved the queue");
+    assert_eq!(saved.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), tracks.iter().map(|t| t.id).collect::<Vec<_>>());
+    assert_eq!(saved.index, 0);
+    assert!((saved.position - 42.5).abs() < 0.01, "position {}", saved.position);
+    // Saved once: the announcement is used up.
+    assert!(!winhit::take_session_ending());
+    // Then the session ends: the window is closed as by its close button.
+    app.snap.position = 50.0;
+    drop(app.update(Message::CloseRequested));
+    let saved = crate::queue_store::load_for(true, false).expect("the close saved the queue");
+    assert!((saved.position - 50.0).abs() < 0.01, "position {}", saved.position);
+}
+
 /// Reported on 1.7.1: the side panel's close button did not close the lyrics.
 #[test]
 #[ignore = "requires an isolated profile and a wgpu adapter; runs offscreen"]
@@ -868,4 +895,291 @@ fn a_seek_is_shown_at_its_target_until_the_engine_gets_there() {
     app.seek_hold = Some((120.0, Instant::now() - Duration::from_secs(2)));
     drop(app.update(Message::Tick));
     assert!(app.seek_hold.is_none(), "an engine that never gets there is believed after 1.5 s");
+}
+
+#[test]
+#[ignore = "requires an isolated profile (ABYSS_CONFIG_DIR, ABYSS_CACHE_DIR)"]
+fn deleting_a_virtual_album_updates_library_and_navigates_back() {
+    let (mut app, _, _) = playing_app();
+    let mut t1 = Track::parse(&json!({
+        "id": 91001, "title": "Demetori - Track 1 (Official Video)", "duration": 210, "allowStreaming": true,
+        "artist": {"id": 9101, "name": "Uploader"}, "album": {"id": 0, "title": ""}
+    }))
+    .unwrap();
+    t1.source = crate::tidal::Source::YtMusic;
+    t1.source_id = Some("ytDelAlb001".into());
+    let mut t2 = Track::parse(&json!({
+        "id": 91002, "title": "Demetori - Track 2 (Official Video)", "duration": 220, "allowStreaming": true,
+        "artist": {"id": 9101, "name": "Uploader"}, "album": {"id": 0, "title": ""}
+    }))
+    .unwrap();
+    t2.source = crate::tidal::Source::YtMusic;
+    t2.source_id = Some("ytDelAlb002".into());
+
+    app.saved_tracks.insert(t1.clone());
+    app.saved_tracks.insert(t2.clone());
+    for (i, id) in [t1.id, t2.id].into_iter().enumerate() {
+        app.metadata_overrides.set(
+            id,
+            crate::overlay::TrackOverride {
+                title: Some(format!("Song {}", i + 1)),
+                artist: Some(vec!["Demetori".into()]),
+                album: Some("Test Virtual Album".into()),
+                album_artist: Some("Demetori".into()),
+                track_number: Some((i + 1) as u32),
+                disc_number: Some(1),
+                ..Default::default()
+            },
+        );
+    }
+    app.custom_artists.add_empty_album("Demetori", "Test Virtual Album", "2024", None);
+    app.rebuild_library();
+    let va_id = *app.virtual_album_ids.iter().next().expect("virtual album built");
+    let va = app.albums.get(&va_id).and_then(Load::ready).unwrap().0.clone();
+    app.page = Page::Album(crate::tidal::ItemId::Virtual(va_id));
+
+    // Option 1: album only -> album gone after rebuild_library, page returns to Library albums, tracks stay saved.
+    drop(app.delete_virtual_album_ui(va.clone(), false));
+    app.rebuild_library();
+    assert!(!app.virtual_album_ids.contains(&va_id));
+    assert!(!app.albums.contains_key(&va_id));
+    assert_eq!(app.page, Page::MyAlbums);
+    assert!(app.saved_tracks.contains(t1.id));
+    assert!(app.saved_tracks.contains(t2.id));
+    assert_eq!(app.metadata_overrides.get(t1.id).unwrap().title.as_deref(), Some("Song 1"));
+    assert!(app.metadata_overrides.get(t1.id).unwrap().album.is_none());
+
+    // Recreate album and test Option 2: album + tracks -> both album and saved tracks removed.
+    for (i, id) in [t1.id, t2.id].into_iter().enumerate() {
+        app.metadata_overrides.set(
+            id,
+            crate::overlay::TrackOverride {
+                title: Some(format!("Song {}", i + 1)),
+                artist: Some(vec!["Demetori".into()]),
+                album: Some("Test Virtual Album 2".into()),
+                album_artist: Some("Demetori".into()),
+                track_number: Some((i + 1) as u32),
+                ..Default::default()
+            },
+        );
+    }
+    app.rebuild_library();
+    let va2_id = *app.virtual_album_ids.iter().next().expect("second virtual album built");
+    let va2 = app.albums.get(&va2_id).and_then(Load::ready).unwrap().0.clone();
+    drop(app.delete_virtual_album_ui(va2, true));
+    app.rebuild_library();
+    assert!(!app.virtual_album_ids.contains(&va2_id));
+    assert!(!app.saved_tracks.contains(t1.id));
+    assert!(!app.saved_tracks.contains(t2.id));
+    assert!(app.metadata_overrides.get(t1.id).is_none());
+}
+
+#[test]
+#[ignore = "requires an isolated profile (ABYSS_CONFIG_DIR, ABYSS_CACHE_DIR)"]
+fn tracks_saved_only_for_a_virtual_album_stay_out_of_the_song_list() {
+    let (mut app, _, _) = playing_app();
+    let video = |id: u64| {
+        let mut t = Track::parse(&json!({
+            "id": id, "title": format!("Video {id}"), "duration": 200, "allowStreaming": true,
+            "artist": {"id": 9201, "name": "Uploader"}, "album": {"id": 0, "title": ""}
+        }))
+        .unwrap();
+        t.source = crate::tidal::Source::YtMusic;
+        t.source_id = Some(format!("ytAlbOnly{id}"));
+        t
+    };
+    let (a, b, c) = (video(92001), video(92002), video(92003));
+    let listed = |app: &App, id: u64| app.lib_tracks.iter().any(|t| t.id == id);
+
+    // `c` was saved by hand before the album was made; `a` and `b` enter Abyss because of it.
+    app.saved_tracks.insert(c.clone());
+    app.make_album_title = "Only For The Album".into();
+    app.make_album_artist = "Uploader".into();
+    app.dialog = Some(Dialog::MakeAlbum { tracks: vec![a.clone(), b.clone(), c.clone()] });
+    drop(app.submit_dialog());
+    let va_id = app.virtual_album_map[&a.id];
+    assert_eq!(app.albums.get(&va_id).and_then(Load::ready).unwrap().1.len(), 3);
+    assert!(!listed(&app, a.id) && !listed(&app, b.id), "unhearted album members are not library songs");
+    assert!(listed(&app, c.id), "a track the user saved stays in the library");
+
+    // A heart puts an album member in the song list.
+    app.fav_ids.insert(a.id);
+    app.rebuild_library();
+    assert!(listed(&app, a.id));
+    app.fav_ids.remove(&a.id);
+
+    // Files written before the distinction existed: current album members are taken as album-only.
+    app.saved_tracks.album_only = None;
+    app.rebuild_library();
+    assert!(!listed(&app, a.id) && !listed(&app, b.id) && !listed(&app, c.id));
+
+    // Removing an album-only track from the album removes it from Abyss too.
+    drop(app.remove_track_from_virtual_album_ui(va_id, b.id));
+    assert!(!app.saved_tracks.contains(b.id) && !listed(&app, b.id));
+
+    // Deleting the album only keeps its songs, now as ordinary saved tracks.
+    let album = app.albums.get(&va_id).and_then(Load::ready).unwrap().0.clone();
+    drop(app.delete_virtual_album_ui(album, false));
+    app.rebuild_library();
+    assert!(listed(&app, a.id) && listed(&app, c.id));
+}
+
+#[test]
+#[ignore = "requires an isolated profile (ABYSS_CONFIG_DIR, ABYSS_CACHE_DIR)"]
+fn artist_profile_source_filter_updates_shown_page_page_tracks_and_resets_on_navigate() {
+    let (mut app, _, _) = playing_app();
+    let tidal_artist = Artist::parse(&json!({"id": 501, "name": "Mili"})).unwrap();
+    let mut yt_artist = Artist::parse(&json!({"id": 502, "name": "Mili"})).unwrap();
+    yt_artist.source = crate::tidal::Source::YtMusic;
+    yt_artist.source_id = Some("UCmiliTest1".into());
+
+    let t_tidal = Track::parse(&json!({
+        "id": 5101, "title": "World Execute Me", "duration": 210, "allowStreaming": true,
+        "artist": {"id": 501, "name": "Mili"}, "album": {"id": 5201, "title": "Miracle Milk"}
+    }))
+    .unwrap();
+    let mut t_yt = Track::parse(&json!({
+        "id": 5102, "title": "Paper Bouquet", "duration": 230, "allowStreaming": true,
+        "artist": {"id": 502, "name": "Mili"}, "album": {"id": 5202, "title": "Key Ingredient"}
+    }))
+    .unwrap();
+    t_yt.source = crate::tidal::Source::YtMusic;
+    t_yt.source_id = Some("ytMiliTrack1".into());
+
+    let alb_tidal = Album::parse(&json!({"id": 5201, "title": "Miracle Milk", "artist": {"id": 501, "name": "Mili"}})).unwrap();
+    let mut alb_yt = Album::parse(&json!({"id": 5202, "title": "Key Ingredient", "artist": {"id": 502, "name": "Mili"}})).unwrap();
+    alb_yt.source = crate::tidal::Source::YtMusic;
+    alb_yt.source_id = Some("MPREb_mili1".into());
+
+    app.artists.insert(
+        501,
+        Load::Ready(ArtistPage {
+            artist: tidal_artist.clone(),
+            top_tracks: vec![t_tidal.clone()],
+            albums: vec![alb_tidal.clone()],
+            singles: vec![],
+            appears_on: vec![],
+            similar: vec![],
+            bio: Some("TIDAL bio".into()),
+        }),
+    );
+    app.artists.insert(
+        502,
+        Load::Ready(ArtistPage {
+            artist: yt_artist.clone(),
+            top_tracks: vec![t_yt.clone()],
+            albums: vec![alb_yt.clone()],
+            singles: vec![],
+            appears_on: vec![],
+            similar: vec![],
+            bio: Some("YouTube bio".into()),
+        }),
+    );
+    app.artist_lookup.insert(501, vec![tidal_artist.clone(), yt_artist.clone()]);
+    app.page = Page::Artist(tidal_artist.item_id());
+    app.cache_artist_merged();
+
+    // Options include All, TIDAL, YouTube Music.
+    assert_eq!(
+        app.artist_source_options(501),
+        vec![
+            ArtistSourceFilter::All,
+            ArtistSourceFilter::Source(crate::tidal::Source::Tidal),
+            ArtistSourceFilter::Source(crate::tidal::Source::YtMusic),
+        ]
+    );
+
+    // All: merged albums & tracks from both sources.
+    assert_eq!(app.page_tracks().len(), 2);
+    assert_eq!(app.artist_page_for_filter(501, ArtistSourceFilter::All).unwrap().albums.len(), 2);
+
+    // Filter to TIDAL: only TIDAL's page and tracks.
+    drop(app.update(Message::ArtistFilter(ArtistSourceFilter::Source(crate::tidal::Source::Tidal))));
+    assert_eq!(app.page_tracks().iter().map(|t| t.id).collect::<Vec<_>>(), vec![5101]);
+    let tp = app.artist_page_for_filter(501, app.active_artist_filter(501)).unwrap();
+    assert_eq!(tp.albums.iter().map(|a| a.id).collect::<Vec<_>>(), vec![5201]);
+    assert_eq!(tp.bio.as_deref(), Some("TIDAL bio"));
+
+    // Filter to YouTube Music: only YT's page and tracks.
+    drop(app.update(Message::ArtistFilter(ArtistSourceFilter::Source(crate::tidal::Source::YtMusic))));
+    assert_eq!(app.page_tracks().iter().map(|t| t.id).collect::<Vec<_>>(), vec![5102]);
+    let yp = app.artist_page_for_filter(501, app.active_artist_filter(501)).unwrap();
+    assert_eq!(yp.albums.iter().map(|a| a.id).collect::<Vec<_>>(), vec![5202]);
+    assert_eq!(yp.bio.as_deref(), Some("YouTube bio"));
+
+    // Navigating to another artist resets the filter back to All.
+    drop(app.navigate(Page::Artist(crate::tidal::ItemId::Tidal(999))));
+    assert_eq!(app.artist_source_filter, ArtistSourceFilter::All);
+}
+
+#[test]
+#[ignore = "requires an isolated profile (ABYSS_CONFIG_DIR, ABYSS_CACHE_DIR)"]
+fn finish_welcome_sets_preferred_service_for_every_combination() {
+    let (mut app, tracks, _) = playing_app();
+    let reset = |app: &mut App| {
+        app.welcome_step = Some(1);
+        app.signed_in = false;
+        app.local_tracks.clear();
+        let mut s = app.settings.lock();
+        s.access_token = None;
+        s.refresh_token = None;
+        s.ytmusic_enabled = false;
+        s.ytmusic_signed_in = false;
+        s.preferred_service.clear();
+        s.welcome_complete = false;
+    };
+
+    // 1. Only TIDAL
+    reset(&mut app);
+    app.signed_in = true;
+    drop(app.finish_welcome());
+    assert_eq!(app.settings.lock().preferred_service, "tidal");
+    assert!(app.welcome_step.is_none());
+
+    // 2. Only YouTube Music
+    reset(&mut app);
+    app.settings.lock().ytmusic_signed_in = true;
+    drop(app.finish_welcome());
+    assert_eq!(app.settings.lock().preferred_service, "ytmusic");
+    assert!(app.settings.lock().ytmusic_enabled);
+
+    // 3. Only local
+    reset(&mut app);
+    app.local_tracks.push(tracks[0].clone());
+    drop(app.finish_welcome());
+    assert_eq!(app.settings.lock().preferred_service, "local");
+    assert!(app.has_any_source());
+
+    // 4. Multiple: TIDAL + local + YT -> keeps "tidal" so next boot does not drop signed_in
+    reset(&mut app);
+    app.signed_in = true;
+    app.settings.lock().ytmusic_signed_in = true;
+    app.local_tracks.push(tracks[0].clone());
+    drop(app.finish_welcome());
+    assert_eq!(app.settings.lock().preferred_service, "tidal");
+    assert!(app.settings.lock().ytmusic_enabled);
+
+    // 5. None connected and none enabled -> preferred_service empty, falls back to login_screen
+    reset(&mut app);
+    drop(app.finish_welcome());
+    assert_eq!(app.settings.lock().preferred_service, "");
+    assert!(!app.settings.lock().ytmusic_enabled);
+    assert!(!app.has_any_source());
+
+    // 6. YT sign-in still in progress when closing the guide: must NOT disable YT Music,
+    //    must not stay stuck on login_screen, and completing sign-in afterwards loads the library.
+    reset(&mut app);
+    app.settings.lock().ytmusic_enabled = true;
+    app.yt_tracks = Load::Idle;
+    drop(app.finish_welcome());
+    assert!(app.welcome_step.is_none());
+    assert!(app.settings.lock().ytmusic_enabled, "welcome guide must never disable a source");
+    assert!(app.has_any_source(), "must not fall back to login_screen while YT sign-in is in progress");
+    let auth_tasks = app.on_yt_auth_changed(true, true);
+    assert!(!auth_tasks.is_empty());
+    assert!(app.settings.lock().ytmusic_signed_in);
+    assert!(app.settings.lock().ytmusic_enabled);
+    assert_eq!(app.settings.lock().preferred_service, "ytmusic");
+    assert!(app.has_any_source());
+    assert!(matches!(app.yt_tracks, Load::Loading), "completing sign-in after closing the guide must start loading the YT library");
 }

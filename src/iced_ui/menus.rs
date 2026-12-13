@@ -239,7 +239,8 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
                 rows.push(option(Icon::Close, crate::i18n::t("rating.clear"), Message::SetRating(t.id, 0), false));
             }
             if caps.local_overlay {
-                let in_abyss = app.saved_tracks.contains(t.id);
+                // A track kept only for a virtual album can still be saved to the song list.
+                let in_abyss = app.saved_tracks.contains(t.id) && !app.saved_tracks.is_album_only(t.id);
                 let in_provider_lib = app.fav_ids.contains(&t.id)
                     || app.track_in_provider_library(t).is_some()
                     || app.fav_tracks.ready().is_some_and(|l| l.iter().any(|x| x.id == t.id));
@@ -453,6 +454,16 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
             }
             if is_virtual {
                 rows.push(option(Icon::Artist, crate::i18n::t("artist.move_to_artist"), Message::OpenMoveAlbumToArtist(a.id), false));
+                rows.push(option(
+                    Icon::Close,
+                    crate::i18n::t("overlay.delete_album"),
+                    Message::OpenDialog(Dialog::ConfirmRemove(RemoveKind::VirtualAlbum {
+                        album: a.clone(),
+                        track_count: app.virtual_album_track_count(a.id),
+                        delete_tracks: false,
+                    })),
+                    true,
+                ));
             }
             if !caps.external_player && !is_virtual {
                 rows.push(option(Icon::Album, crate::i18n::t("album_info"), Message::OpenInfo(InfoTarget::Album(a.clone())), false));
@@ -511,8 +522,13 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
             let local = caps.editable_metadata && !is_custom;
             rows.push(header(cover(a.picture(160), 44.0, true), a.name.clone(), crate::i18n::t("artist").into()));
             rows.push(sep());
-            rows.push(option(Icon::Play, crate::i18n::t("play"), Message::PlayItem(Item::Artist(a.clone())), false));
-            let artist_tracks: Vec<crate::tidal::Track> = if is_custom {
+            let on_this_artist_page = matches!(
+                &app.page,
+                Page::Artist(id) if id.to_u64() == a.id || app.artist_members(id.to_u64()).iter().any(|m| m.id == a.id)
+            );
+            let artist_tracks: Vec<crate::tidal::Track> = if on_this_artist_page {
+                app.page_tracks()
+            } else if is_custom {
                 app.custom_artist_tracks(a.id)
             } else {
                 app.artist_merged
@@ -521,6 +537,16 @@ fn entries(app: &App, target: &MenuTarget) -> Vec<Entry> {
                     .or_else(|| app.artists.get(&a.id).and_then(Load::ready).map(|p| p.top_tracks.clone()))
                     .unwrap_or_default()
             };
+            rows.push(option(
+                Icon::Play,
+                crate::i18n::t("play"),
+                if on_this_artist_page && !artist_tracks.is_empty() {
+                    Message::PlayAll(super::rows::Source::Page)
+                } else {
+                    Message::PlayItem(Item::Artist(a.clone()))
+                },
+                false,
+            ));
             if !artist_tracks.is_empty() {
                 rows.push(option(Icon::Shuffle, crate::i18n::t("shuffle"), Message::PlayShuffled(Arc::new(artist_tracks.clone())), false));
                 rows.push(option(Icon::Queue, crate::i18n::t("play_next"), Message::QueueTracks(artist_tracks.clone(), true), false));

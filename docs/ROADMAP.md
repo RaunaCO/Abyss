@@ -1,5 +1,10 @@
 # Roadmap
 
+## Done (1.9.1)
+One-click updater with checksum verification, delete virtual albums, a source selector
+on artist profiles, two-step onboarding, YouTube Music sign-in reset, album tracks kept
+out of the song list and closing when an installer or Windows asks.
+
 ## Done (1.9.0)
 Several sources as equals: optional YouTube Music (search, library, playlists, radio),
 merged artists and albums, mixed playlists, per-source accounts, public profiles,

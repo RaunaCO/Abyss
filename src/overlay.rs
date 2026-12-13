@@ -12,7 +12,7 @@
 //!    title and album artist into a virtual album in Library → Albums, ordered by disc
 //!    and track number, ready to participate in [`crate::identity::merge_albums`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,10 @@ fn save_json_atomic<T: Serialize>(path: &Path, value: &T, label: &str) {
 #[serde(default)]
 pub struct SavedTracks {
     pub tracks: BTreeMap<u64, Track>,
+    /// Ids kept only because a virtual album needs them: they show inside the album, not in the
+    /// library's song list. `None` in files written before this was tracked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_only: Option<BTreeSet<u64>>,
 }
 
 impl SavedTracks {
@@ -153,7 +157,36 @@ impl SavedTracks {
     }
 
     /// Save a snapshot of `track` into Abyss. Returns `true` if added or updated.
-    pub fn insert(&mut self, mut track: Track) -> bool {
+    pub fn insert(&mut self, track: Track) -> bool {
+        let promoted = self.keep(track.id);
+        self.store(track) || promoted
+    }
+
+    /// Store `track` as a member of a virtual album. A track the user had already saved stays saved.
+    pub fn insert_for_album(&mut self, track: Track) {
+        if track.id != 0 && !self.contains(track.id) {
+            self.album_only.get_or_insert_default().insert(track.id);
+        }
+        self.store(track);
+    }
+
+    pub fn is_album_only(&self, id: u64) -> bool {
+        self.album_only.as_ref().is_some_and(|s| s.contains(&id))
+    }
+
+    /// Treat `id` as saved by the user. Returns `true` if it was there only for an album.
+    pub fn keep(&mut self, id: u64) -> bool {
+        self.album_only.as_mut().is_some_and(|s| s.remove(&id))
+    }
+
+    /// Files written before `album_only` existed: take the current album members as album-only.
+    pub fn adopt_album_members(&mut self, members: &HashMap<u64, u64>) {
+        if self.album_only.is_none() {
+            self.album_only = Some(self.tracks.keys().copied().filter(|id| members.contains_key(id)).collect());
+        }
+    }
+
+    fn store(&mut self, mut track: Track) -> bool {
         if track.id == 0 {
             return false;
         }
@@ -167,6 +200,7 @@ impl SavedTracks {
 
     /// Remove a saved track from Abyss. Returns `true` if it was present.
     pub fn remove(&mut self, id: u64) -> bool {
+        self.keep(id);
         self.tracks.remove(&id).is_some()
     }
 
@@ -1458,6 +1492,93 @@ pub fn remove_track_from_virtual_album(track_id: u64, overrides: &mut MetadataOv
     true
 }
 
+/// Delete a virtual album from Abyss's local overlay without touching any remote
+/// service account.
+///
+/// - When `also_delete_tracks` is `false` ("album only"): strips `album`,
+///   `album_artist`, `track_number`, and `disc_number` from every member track's
+///   override while preserving title/artist/year/cover edits, keeps the tracks
+///   saved in `saved`, and removes the album from `custom_artists.empty_albums`.
+/// - When `also_delete_tracks` is `true` ("album and tracks"): also removes
+///   member tracks from `saved` and deletes their overrides completely.
+///
+/// Returns the deduplicated list of affected track IDs.
+#[allow(clippy::too_many_arguments)]
+pub fn delete_virtual_album(
+    album_id: u64,
+    album_title: &str,
+    album_artist: &str,
+    member_ids: &[u64],
+    also_delete_tracks: bool,
+    saved: &mut SavedTracks,
+    overrides: &mut MetadataOverrides,
+    custom_artists: &mut CustomArtists,
+) -> Vec<u64> {
+    let album_key = crate::identity::key(album_title);
+    let artist_key =
+        custom_artists.canonical_key_and_name(album_artist).map(|(k, _)| k).unwrap_or_else(|| crate::identity::key(album_artist));
+
+    let mut affected: Vec<u64> = member_ids.to_vec();
+    if !album_key.is_empty() {
+        for (&tid, track) in &saved.tracks {
+            if affected.contains(&tid) {
+                continue;
+            }
+            let Some(ov) = overrides.get(tid) else {
+                continue;
+            };
+            let Some(ov_album) = ov.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if crate::identity::key(ov_album) != album_key {
+                continue;
+            }
+            let raw_artist = ov
+                .album_artist
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| ov.artist.as_ref().and_then(|v| v.first()).map(|s| s.trim()).filter(|s| !s.is_empty()))
+                .or_else(|| track.artists.first().map(|a| a.name.trim()).filter(|s| !s.is_empty()))
+                .unwrap_or("");
+            let track_artist_key =
+                custom_artists.canonical_key_and_name(raw_artist).map(|(k, _)| k).unwrap_or_else(|| crate::identity::key(raw_artist));
+            if track_artist_key == artist_key {
+                affected.push(tid);
+            }
+        }
+    }
+    affected.sort_unstable();
+    affected.dedup();
+
+    for &tid in &affected {
+        if also_delete_tracks {
+            saved.remove(tid);
+            overrides.tracks.remove(&tid);
+        } else if let Some(mut ov) = overrides.get(tid).cloned() {
+            // "Album only" keeps the songs, so from here on they are ordinary saved tracks.
+            saved.keep(tid);
+            ov.album = None;
+            ov.album_artist = None;
+            ov.track_number = None;
+            ov.disc_number = None;
+            overrides.set(tid, ov);
+        }
+    }
+
+    if !album_key.is_empty() {
+        let raw_artist_key = crate::identity::key(album_artist);
+        for key in [artist_key, raw_artist_key] {
+            if let Some(entry) = custom_artists.artists.get_mut(&key) {
+                entry.empty_albums.retain(|e| crate::identity::key(&e.title) != album_key);
+            }
+        }
+    }
+    overrides.reset_album(album_id);
+
+    affected
+}
+
 /// Swap track order inside a virtual album by reassigning sequential `track_number` overrides.
 pub fn reorder_virtual_album_tracks(ordered_ids: &[u64], from: usize, to: usize, overrides: &mut MetadataOverrides) -> bool {
     if from >= ordered_ids.len() || to >= ordered_ids.len() || from == to {
@@ -2243,5 +2364,133 @@ mod tests {
         let after_ar = resolve_artist_target(&overlaid2, &raw, &overrides, &ca, &virtual_key_to_id);
         assert_eq!(after_ar.primary, Some(ItemId::Virtual(dem_id)));
         assert_eq!(after_ar.original, Some(("SomeUploader".into(), raw.artists[0].item_id())));
+    }
+
+    #[test]
+    fn delete_virtual_album_album_only_keeps_tracks_and_title_artist_edits_and_clears_empty_album() {
+        let mut saved = SavedTracks::default();
+        let mut overrides = MetadataOverrides::default();
+        let mut ca = CustomArtists::default();
+
+        let t1 = yt_video("delAlb00001", "Demetori - Track 1 (Official Video)", "Uploader", 210);
+        let t2 = yt_video("delAlb00002", "Demetori - Track 2 (Official Video)", "Uploader", 240);
+        saved.insert(t1.clone());
+        saved.insert(t2.clone());
+        overrides.set(
+            t1.id,
+            TrackOverride {
+                title: Some("Track 1".into()),
+                artist: Some(vec!["Demetori".into()]),
+                album: Some("Il Mondo Dove e Finito il Tempo".into()),
+                album_artist: Some("Demetori".into()),
+                track_number: Some(1),
+                disc_number: Some(1),
+                ..Default::default()
+            },
+        );
+        overrides.set(
+            t2.id,
+            TrackOverride {
+                title: Some("Track 2".into()),
+                artist: Some(vec!["Demetori".into()]),
+                album: Some("Il Mondo Dove e Finito il Tempo".into()),
+                album_artist: Some("Demetori".into()),
+                track_number: Some(2),
+                disc_number: Some(1),
+                ..Default::default()
+            },
+        );
+        ca.add_empty_album("Demetori", "Il Mondo Dove e Finito il Tempo", "2008", None);
+
+        let overlaid = |saved: &SavedTracks, overrides: &MetadataOverrides| -> Vec<Track> {
+            saved
+                .tracks
+                .values()
+                .map(|t| {
+                    let mut c = t.clone();
+                    overrides.apply(&mut c);
+                    c
+                })
+                .collect()
+        };
+
+        let before = build_virtual_albums(&overlaid(&saved, &overrides), &overrides, &ca);
+        assert_eq!(before.albums.len(), 1);
+        let va = &before.albums[0];
+
+        let affected = delete_virtual_album(va.id, &va.title, "Demetori", &[t1.id, t2.id], false, &mut saved, &mut overrides, &mut ca);
+        assert_eq!(affected.len(), 2);
+        // Tracks remain saved in Abyss.
+        assert!(saved.contains(t1.id));
+        assert!(saved.contains(t2.id));
+        // Title and artist edits are preserved; album/album_artist/track_number/disc_number are cleared.
+        for (id, expected_title) in [(t1.id, "Track 1"), (t2.id, "Track 2")] {
+            let ov = overrides.get(id).expect("title/artist edits kept");
+            assert_eq!(ov.title.as_deref(), Some(expected_title));
+            assert_eq!(ov.artist.as_deref(), Some(&["Demetori".to_string()][..]));
+            assert!(ov.album.is_none());
+            assert!(ov.album_artist.is_none());
+            assert!(ov.track_number.is_none());
+            assert!(ov.disc_number.is_none());
+        }
+        // Empty album registration is also removed so the album does not reappear.
+        let after = build_virtual_albums(&overlaid(&saved, &overrides), &overrides, &ca);
+        assert!(after.albums.is_empty(), "deleted album must not reappear");
+        assert!(ca.resolve("Demetori").map(|(_, e)| e.empty_albums.is_empty()).unwrap_or(true));
+    }
+
+    #[test]
+    fn delete_virtual_album_with_tracks_removes_saved_tracks_and_overrides() {
+        let mut saved = SavedTracks::default();
+        let mut overrides = MetadataOverrides::default();
+        let mut ca = CustomArtists::default();
+
+        let t1 = yt_video("delAlb00003", "Demetori - Track A", "Uploader", 190);
+        let t2 = yt_video("delAlb00004", "Demetori - Track B", "Uploader", 205);
+        let other = yt_video("delAlb00005", "Other Song", "Other", 180);
+        saved.insert(t1.clone());
+        saved.insert(t2.clone());
+        saved.insert(other.clone());
+        for (i, id) in [t1.id, t2.id].into_iter().enumerate() {
+            overrides.set(
+                id,
+                TrackOverride {
+                    title: Some(format!("Track {}", i + 1)),
+                    artist: Some(vec!["Demetori".into()]),
+                    album: Some("BEGIERDE DES ZAUBERER".into()),
+                    album_artist: Some("Demetori".into()),
+                    track_number: Some((i + 1) as u32),
+                    ..Default::default()
+                },
+            );
+        }
+        ca.add_empty_album("Demetori", "BEGIERDE DES ZAUBERER", "2011", None);
+
+        let overlaid = |saved: &SavedTracks, overrides: &MetadataOverrides| -> Vec<Track> {
+            saved
+                .tracks
+                .values()
+                .map(|t| {
+                    let mut c = t.clone();
+                    overrides.apply(&mut c);
+                    c
+                })
+                .collect()
+        };
+
+        let before = build_virtual_albums(&overlaid(&saved, &overrides), &overrides, &ca);
+        assert_eq!(before.albums.len(), 1);
+        let va = &before.albums[0];
+
+        let affected = delete_virtual_album(va.id, &va.title, "Demetori", &[t1.id, t2.id], true, &mut saved, &mut overrides, &mut ca);
+        assert_eq!(affected.len(), 2);
+        assert!(!saved.contains(t1.id));
+        assert!(!saved.contains(t2.id));
+        assert!(saved.contains(other.id), "unrelated saved track must remain");
+        assert!(overrides.get(t1.id).is_none());
+        assert!(overrides.get(t2.id).is_none());
+
+        let after = build_virtual_albums(&overlaid(&saved, &overrides), &overrides, &ca);
+        assert!(after.albums.is_empty(), "deleted album must not reappear");
     }
 }

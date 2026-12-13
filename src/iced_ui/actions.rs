@@ -731,15 +731,6 @@ impl App {
                 self.set_output(device, exclusive, force);
                 Task::none()
             }
-            Message::ChooseService(service) => {
-                let mut s = self.settings.lock();
-                s.preferred_service = service.to_string();
-                if service == "ytmusic" {
-                    s.ytmusic_enabled = true;
-                }
-                s.save();
-                Task::none()
-            }
             Message::WelcomeBack => {
                 self.welcome_step = self.welcome_step.map(|step| step.saturating_sub(1));
                 Task::none()
@@ -847,6 +838,10 @@ impl App {
                     }))
                 })
             }
+            Message::ArtistFilter(filter) => {
+                self.artist_source_filter = filter;
+                Task::none()
+            }
             Message::LibSourceFilter(code) => {
                 self.lib_source_filter = code.to_string();
                 let yt_on = {
@@ -869,6 +864,12 @@ impl App {
             Message::DeleteStatsRange(range) => {
                 if matches!(self.dialog, Some(super::Dialog::DeleteStats(_))) {
                     self.dialog = Some(super::Dialog::DeleteStats(range));
+                }
+                Task::none()
+            }
+            Message::DeleteVirtualAlbumMode(also_tracks) => {
+                if let Some(super::Dialog::ConfirmRemove(super::RemoveKind::VirtualAlbum { delete_tracks, .. })) = &mut self.dialog {
+                    *delete_tracks = also_tracks;
                 }
                 Task::none()
             }
@@ -902,17 +903,58 @@ impl App {
             }
             Message::RescanLocal => self.rescan_local_folders(),
             Message::CheckUpdates => {
-                self.update_check = Some(Load::Loading);
+                if matches!(self.update_check, Some(super::UpdateState::Checking | super::UpdateState::Downloading(_))) {
+                    return Task::none();
+                }
+                self.update_check = Some(super::UpdateState::Checking);
                 Task::perform(super::blocking(crate::updates::latest_release), |r| {
                     Message::Done(super::Callback::new(move |app: &mut App| {
                         app.update_check = Some(match r {
-                            Ok(v) if crate::updates::is_newer(&v, env!("CARGO_PKG_VERSION")) => Load::Ready(Some(v)),
-                            Ok(_) => Load::Ready(None),
+                            Ok(info) if crate::updates::is_newer(&info.version, env!("CARGO_PKG_VERSION")) => {
+                                super::UpdateState::Available(info)
+                            }
+                            Ok(_) => super::UpdateState::UpToDate,
                             Err(e) => {
                                 log::warn!("update check failed: {e:#}");
-                                Load::Failed(format!("{e:#}"))
+                                super::UpdateState::Failed { release_url: crate::updates::RELEASES_URL.to_string(), install_failed: false }
                             }
                         });
+                        Task::none()
+                    }))
+                })
+            }
+            Message::InstallUpdate => {
+                let Some(super::UpdateState::Available(info)) = self.update_check.clone() else {
+                    return Task::none();
+                };
+                if !crate::updates::is_installed_copy() {
+                    let _ = open::that(&info.html_url);
+                    return Task::none();
+                }
+                self.update_check = Some(super::UpdateState::Downloading(info.clone()));
+                let release = info.clone();
+                Task::perform(super::blocking(move || crate::updates::download_and_verify(&release)), move |r| {
+                    Message::Done(super::Callback::new(move |app: &mut App| {
+                        match r {
+                            Ok(installer_path) => match crate::updates::launch_installer(&installer_path) {
+                                Ok(()) => {
+                                    log::info!("launching verified updater: {}", installer_path.display());
+                                    app.save_for_exit();
+                                    app.ytmusic.shutdown();
+                                    return iced::exit();
+                                }
+                                Err(e) => {
+                                    log::warn!("failed to launch updater: {e:#}");
+                                    app.update_check =
+                                        Some(super::UpdateState::Failed { release_url: info.html_url.clone(), install_failed: true });
+                                }
+                            },
+                            Err(e) => {
+                                log::warn!("update download/verification failed: {e:#}");
+                                app.update_check =
+                                    Some(super::UpdateState::Failed { release_url: info.html_url.clone(), install_failed: true });
+                            }
+                        }
                         Task::none()
                     }))
                 })
@@ -1016,7 +1058,7 @@ impl App {
             }
             Message::WelcomeNext => {
                 let step = self.welcome_step.unwrap_or(0);
-                if step >= 3 {
+                if step >= 1 {
                     return self.finish_welcome();
                 }
                 self.welcome_step = Some(step + 1);
@@ -1036,34 +1078,79 @@ impl App {
         }
     }
 
-    fn finish_welcome(&mut self) -> Task<Message> {
-        let pref = {
+    pub(crate) fn finish_welcome(&mut self) -> Task<Message> {
+        let (has_tidal, has_yt, has_local, pref) = {
             let mut s = self.settings.lock();
+            let has_tidal = self.signed_in || s.signed_in();
+            let has_yt = s.ytmusic_signed_in;
+            let has_local = !self.local_tracks.is_empty();
+            let pref = preferred_service_for(has_tidal, has_yt, has_local);
             s.welcome_complete = true;
-            if s.preferred_service == "ytmusic" {
+            s.preferred_service = pref.clone();
+            if has_yt {
                 s.ytmusic_enabled = true;
             }
             s.save();
-            s.preferred_service.clone()
+            (has_tidal, has_yt, has_local, pref)
         };
         self.welcome_step = None;
-        if pref == "local" {
-            // Saved service tokens are kept: choosing local never signs any account out.
-            self.page = Page::Home;
-            return self.load_page_data();
+        if pref.is_empty() {
+            return Task::none();
         }
-        if pref == "ytmusic" {
-            self.page = Page::Home;
-            if self.settings.lock().ytmusic_signed_in {
-                return Task::batch([self.load_yt_library(), self.load_page_data()]);
+        let mut tasks = Vec::new();
+        self.page = Page::Home;
+        if has_tidal {
+            if !self.signed_in {
+                self.signed_in = true;
+                tasks.push(self.after_login());
+            } else {
+                tasks.push(self.load_page_data());
             }
-            return self.load_page_data();
         }
-        if !self.signed_in && self.settings.lock().signed_in() {
-            self.signed_in = true;
-            self.page = Page::Home;
-            return self.after_login();
+        if has_yt {
+            tasks.push(self.load_yt_library());
         }
-        self.load_page_data()
+        if !has_tidal && (has_yt || has_local) {
+            tasks.push(self.load_page_data());
+        }
+        Task::batch(tasks)
+    }
+}
+
+/// Choose `preferred_service` from the sources actually connected in the guide.
+/// Whenever TIDAL is connected (alone or alongside other sources), returns
+/// `"tidal"` so startup never drops `signed_in` (`App::boot` skips TIDAL when
+/// `preferred_service == "local"`).
+pub fn preferred_service_for(has_tidal: bool, has_yt: bool, has_local: bool) -> String {
+    if has_tidal {
+        "tidal".into()
+    } else if has_yt {
+        "ytmusic".into()
+    } else if has_local {
+        "local".into()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(test)]
+mod welcome_tests {
+    use super::preferred_service_for;
+
+    #[test]
+    fn preferred_service_covers_every_source_combination() {
+        // Only TIDAL
+        assert_eq!(preferred_service_for(true, false, false), "tidal");
+        // Only YouTube Music
+        assert_eq!(preferred_service_for(false, true, false), "ytmusic");
+        // Only local files
+        assert_eq!(preferred_service_for(false, false, true), "local");
+        // Multiple sources: TIDAL always wins over "local" so startup keeps TIDAL signed in
+        assert_eq!(preferred_service_for(true, true, false), "tidal");
+        assert_eq!(preferred_service_for(true, false, true), "tidal");
+        assert_eq!(preferred_service_for(true, true, true), "tidal");
+        assert_eq!(preferred_service_for(false, true, true), "ytmusic");
+        // None connected
+        assert_eq!(preferred_service_for(false, false, false), "");
     }
 }

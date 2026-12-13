@@ -524,13 +524,31 @@ impl YtMusic {
     }
 
     /// Tear down WebView2 and delete the persistent profile folder & encrypted cache on disk.
+    /// Retries briefly if `msedgewebview2.exe` child processes are still releasing locks on Windows.
     #[allow(dead_code)]
     pub fn clear_data(&self) -> Result<()> {
         self.shutdown();
         cache::clear();
         let dir = profile_dir();
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            let mut last_err = None;
+            for attempt in 0..10 {
+                match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        if attempt < 9 {
+                            std::thread::sleep(Duration::from_millis(150));
+                        }
+                    }
+                }
+            }
+            if let Some(e) = last_err {
+                return Err(e.into());
+            }
         }
         Ok(())
     }
@@ -829,6 +847,32 @@ pub(crate) fn format_playback_error(val: &Value) -> String {
         _ if !raw.is_empty() => friendly_error(raw),
         _ => crate::i18n::t("ytmusic.error_unplayable").to_string(),
     }
+}
+
+/// Decide whether a hidden-mode image/font request may be short-circuited with
+/// HTTP 204 to save RAM. Explicitly allows only YouTube Music / media artwork
+/// hosts and NEVER touches Google sign-in domains (`accounts.google.com`,
+/// `*.google.com`, `*.gstatic.com`, `accounts.youtube.com`).
+pub(crate) fn should_block_hidden_uri(uri: &str) -> bool {
+    let rest = uri.strip_prefix("https://").or_else(|| uri.strip_prefix("http://")).unwrap_or(uri);
+    let host = rest.split(['/', ':', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    if host.is_empty()
+        || host == "accounts.google.com"
+        || host == "accounts.youtube.com"
+        || host.ends_with(".google.com")
+        || host == "google.com"
+        || host.ends_with(".gstatic.com")
+        || host == "gstatic.com"
+        || host.ends_with(".googleapis.com")
+    {
+        return false;
+    }
+    host == "music.youtube.com"
+        || host == "lh3.googleusercontent.com"
+        || host.ends_with(".ytimg.com")
+        || host == "ytimg.com"
+        || host.ends_with(".ggpht.com")
+        || host == "ggpht.com"
 }
 
 #[cfg(test)]
@@ -1195,5 +1239,43 @@ mod tests {
             }),
         );
         assert_eq!(g.snap.duration, 426.0, "ended track duration must not be replaced by a stray autoplay track");
+    }
+
+    #[test]
+    fn hidden_asset_blocker_never_touches_google_sign_in_domains() {
+        assert!(!should_block_hidden_uri("https://accounts.google.com/v3/signin/identifier"));
+        assert!(!should_block_hidden_uri("https://accounts.google.com/ServiceLogin"));
+        assert!(!should_block_hidden_uri("https://ssl.gstatic.com/accounts/static/_/ss/main.css"));
+        assert!(!should_block_hidden_uri("https://fonts.gstatic.com/s/roboto/v30/font.woff2"));
+        assert!(!should_block_hidden_uri("https://accounts.youtube.com/RotateCookiesPage"));
+        assert!(should_block_hidden_uri("https://lh3.googleusercontent.com/cover-art=w544-h544"));
+        assert!(should_block_hidden_uri("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg"));
+        assert!(should_block_hidden_uri("https://yt3.ggpht.com/avatar=s176"));
+        assert!(should_block_hidden_uri("https://music.youtube.com/img/favicon.png"));
+    }
+
+    #[test]
+    fn bridge_script_guards_against_non_ytm_hosts_and_iframes() {
+        let js = include_str!("bridge.js");
+        let guard_pos = js.find("window.location.hostname !== \"music.youtube.com\"").expect("hostname guard");
+        let top_pos = js.find("window.top !== window").expect("top-frame guard");
+        let proto_pos = js.find("HTMLMediaElement.prototype").expect("prototype guard");
+        assert!(top_pos < proto_pos && guard_pos < proto_pos, "origin/top-frame guard must execute before touching any prototype");
+    }
+
+    #[test]
+    #[ignore = "requires an isolated profile (ABYSS_CONFIG_DIR, ABYSS_CACHE_DIR)"]
+    fn reset_sign_in_clears_isolated_profile_directory() {
+        assert!(std::env::var_os("ABYSS_CACHE_DIR").is_some(), "must run with isolated ABYSS_CACHE_DIR");
+        let yt = YtMusic::new(|| {});
+        let dir = profile_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let sentinel = dir.join("stale-cookie-sentinel.txt");
+        std::fs::write(&sentinel, b"old-session").unwrap();
+        assert!(sentinel.exists());
+
+        yt.clear_data().expect("clear_data removes isolated profile");
+        assert!(!sentinel.exists(), "sentinel file must be deleted on reset");
+        assert!(!dir.exists(), "profile directory must be removed on reset");
     }
 }

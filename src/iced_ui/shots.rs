@@ -491,3 +491,153 @@ fn page_shots() {
         nav(Page::Home)(app);
     });
 }
+
+/// Offscreen visual verification for 1.9.1: merged artist profile with source
+/// selector, 2-step welcome guide (wide and 850 px, dark and light), and the
+/// virtual album delete confirmation dialog.
+#[test]
+#[ignore = "requires an isolated profile and a wgpu adapter; writes PNGs for review"]
+fn shots_1_9_1() {
+    assert!(
+        std::env::var_os("ABYSS_CONFIG_DIR").is_some() && std::env::var_os("ABYSS_CACHE_DIR").is_some(),
+        "run with ABYSS_CONFIG_DIR and ABYSS_CACHE_DIR pointing to an empty folder"
+    );
+    let _theme = theme::THEME_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let out = std::env::temp_dir().join("abyss-shots-191");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut renderer = renderer_new();
+
+    let (mut app, boot) = App::boot();
+    drop(boot);
+    crate::i18n::set_language(Some("es"));
+    app.signed_in = true;
+    app.welcome_step = None;
+
+    let save_shot = |app: &mut App, renderer: &mut Renderer, name: &str, size: Size| {
+        app.viewport = size;
+        app.page_at = Instant::now() - Duration::from_secs(2);
+        app.refit();
+        let px = settle(app, renderer, size);
+        let img = image::RgbaImage::from_raw(size.width as u32, size.height as u32, px).unwrap();
+        let path = out.join(format!("{name}.png"));
+        img.save(&path).unwrap();
+        eprintln!("wrote {}", path.display());
+    };
+
+    // 1. Artist profile with source selector (Todo · TIDAL · YouTube Music · En Abyss)
+    let tidal_artist = Artist::parse(&json!({"id": 701, "name": "Mili"})).unwrap();
+    let mut yt_artist = Artist::parse(&json!({"id": 702, "name": "Mili"})).unwrap();
+    yt_artist.source = crate::tidal::Source::YtMusic;
+    yt_artist.source_id = Some("UCmiliShot1".into());
+    let custom_id = crate::overlay::virtual_artist_id("mili");
+    let custom_artist = Artist { id: custom_id, name: "Mili".into(), picture: None, source: crate::tidal::Source::Tidal, source_id: None };
+
+    let alb_tidal = Album::parse(&json!({
+        "id": 7101, "title": "Miracle Milk", "releaseDate": "2016-10-12", "numberOfTracks": 18,
+        "artist": {"id": 701, "name": "Mili"}
+    }))
+    .unwrap();
+    let mut alb_yt = Album::parse(&json!({
+        "id": 7102, "title": "Key Ingredient", "releaseDate": "2022-06-01", "numberOfTracks": 12,
+        "artist": {"id": 702, "name": "Mili"}
+    }))
+    .unwrap();
+    alb_yt.source = crate::tidal::Source::YtMusic;
+    alb_yt.source_id = Some("MPREb_miliShot".into());
+    let va_id = crate::overlay::virtual_album_id("mili", "unreleased live");
+    let alb_abyss = Album {
+        id: va_id,
+        title: "Unreleased Live".into(),
+        artists: vec![ArtistRef { id: custom_id, name: "Mili".into(), source_id: None }],
+        cover: None,
+        release_date: "2024".into(),
+        number_of_tracks: 3,
+        duration: 640,
+        tags: vec![],
+        explicit: false,
+        copyright: String::new(),
+        kind: String::new(),
+        source: crate::tidal::Source::Tidal,
+        source_id: None,
+    };
+    let t1 = Track::parse(&json!({
+        "id": 7201, "title": "world.execute(me);", "duration": 211, "allowStreaming": true,
+        "artist": {"id": 701, "name": "Mili"}, "album": {"id": 7101, "title": "Miracle Milk"}
+    }))
+    .unwrap();
+    let mut t2 = Track::parse(&json!({
+        "id": 7202, "title": "Paper Bouquet", "duration": 234, "allowStreaming": true,
+        "artist": {"id": 702, "name": "Mili"}, "album": {"id": 7102, "title": "Key Ingredient"}
+    }))
+    .unwrap();
+    t2.source = crate::tidal::Source::YtMusic;
+    t2.source_id = Some("ytShotVid01".into());
+
+    app.artists.insert(
+        701,
+        Load::Ready(ArtistPage {
+            artist: tidal_artist.clone(),
+            top_tracks: vec![t1],
+            albums: vec![alb_tidal],
+            singles: vec![],
+            appears_on: vec![],
+            similar: vec![],
+            bio: Some("Indie classical/electronic band blending orchestral strings with chiptune and storytelling.".into()),
+        }),
+    );
+    app.artists.insert(
+        702,
+        Load::Ready(ArtistPage {
+            artist: yt_artist.clone(),
+            top_tracks: vec![t2],
+            albums: vec![alb_yt],
+            singles: vec![],
+            appears_on: vec![],
+            similar: vec![],
+            bio: None,
+        }),
+    );
+    app.artists.insert(
+        custom_id,
+        Load::Ready(ArtistPage {
+            artist: custom_artist.clone(),
+            top_tracks: vec![],
+            albums: vec![alb_abyss.clone()],
+            singles: vec![],
+            appears_on: vec![],
+            similar: vec![],
+            bio: None,
+        }),
+    );
+    app.artist_lookup.insert(701, vec![tidal_artist.clone(), yt_artist, custom_artist]);
+    app.page = Page::Artist(tidal_artist.item_id());
+    app.cache_artist_merged();
+
+    for light in [false, true] {
+        theme::set_light(light);
+        let tag = if light { "light" } else { "dark" };
+        save_shot(&mut app, &mut renderer, &format!("191-{tag}-artist-selector"), Size::new(1180.0, 780.0));
+    }
+
+    // 2. Delete virtual album confirmation dialog
+    app.dialog = Some(Dialog::ConfirmRemove(RemoveKind::VirtualAlbum { album: alb_abyss, track_count: 3, delete_tracks: false }));
+    for light in [false, true] {
+        theme::set_light(light);
+        let tag = if light { "light" } else { "dark" };
+        save_shot(&mut app, &mut renderer, &format!("191-{tag}-dialog-delete-virtual-album"), Size::new(1180.0, 780.0));
+    }
+    app.dialog = None;
+
+    // 3. Two-step welcome guide (1180 px and 850 px, dark and light)
+    app.signed_in = false;
+    app.local_tracks.clear();
+    for light in [false, true] {
+        theme::set_light(light);
+        let tag = if light { "light" } else { "dark" };
+        app.welcome_step = Some(0);
+        save_shot(&mut app, &mut renderer, &format!("191-{tag}-welcome-step1-1180"), Size::new(1180.0, 760.0));
+        app.welcome_step = Some(1);
+        save_shot(&mut app, &mut renderer, &format!("191-{tag}-welcome-step2-1180"), Size::new(1180.0, 760.0));
+        save_shot(&mut app, &mut renderer, &format!("191-{tag}-welcome-step2-850"), Size::new(850.0, 760.0));
+    }
+}

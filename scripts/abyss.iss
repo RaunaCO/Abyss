@@ -78,6 +78,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
 Filename: "{app}\Abyss.exe"; Description: "Launch {#AppTitle}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Abyss.exe"; Flags: nowait skipifnotsilent
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

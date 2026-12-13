@@ -123,6 +123,24 @@ pub struct NowPlaying {
     pub index: usize,
 }
 
+/// State of the "Check for updates" row in Settings > About.
+#[derive(Clone, Debug)]
+pub enum UpdateState {
+    Checking,
+    UpToDate,
+    Available(crate::updates::ReleaseInfo),
+    Downloading(crate::updates::ReleaseInfo),
+    Failed { release_url: String, install_failed: bool },
+}
+
+/// Source selector for an artist profile page (All, one provider, or Abyss custom).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtistSourceFilter {
+    All,
+    Source(crate::tidal::Source),
+    InAbyss,
+}
+
 /// What a right-click menu acts on.
 #[derive(Clone, Debug)]
 pub enum MenuTarget {
@@ -244,6 +262,7 @@ pub enum Dialog {
         collision: Option<crate::overlay::RenameCollision>,
     },
     SignOut,
+    ConfirmYtResetSignIn,
     DeleteStats(crate::history::DeleteRange),
     ConfirmRemove(RemoveKind),
 }
@@ -257,6 +276,7 @@ pub enum RemoveKind {
     FavAlbum(Album),
     SavedAlbumFromTrack { track_title: String, album: Album },
     Unfollow(Artist),
+    VirtualAlbum { album: Album, track_count: usize, delete_tracks: bool },
 }
 
 pub struct App {
@@ -424,7 +444,7 @@ pub struct App {
     pub devices: Vec<String>,
     pub info_panel: Option<info::InfoTarget>,
     pub cover_view: Option<String>,
-    pub update_check: Option<Load<Option<String>>>,
+    pub update_check: Option<UpdateState>,
     /// Settings > Audio > Sleep timer: when playback pauses by itself.
     pub sleep: Option<playback::Sleep>,
     /// Settings > About > System: Abyss starts with Windows.
@@ -483,6 +503,8 @@ pub struct App {
     pub merge_pick: Option<Artist>,
     /// The artist page of a merged artist (what its sources know, joined), by page id.
     pub artist_merged: HashMap<u64, ((usize, usize), crate::tidal::ArtistPage)>,
+    /// Active source filter on `Page::Artist` (resets to `All` on navigation).
+    pub artist_source_filter: ArtistSourceFilter,
     /// Tracks explicitly saved into Abyss (`saved-tracks.json`, e.g. YT video tracks).
     pub saved_tracks: crate::overlay::SavedTracks,
     /// Per-track metadata overrides (`metadata-overrides.json`).
@@ -798,12 +820,12 @@ pub enum Message {
     RemoveLocalAlbum(u64),
     RescanLocal,
     CheckUpdates,
+    InstallUpdate,
     ExportData,
     Replay(replay::ReplayMsg),
     LastfmConnect,
     LastfmDisconnect,
     LastfmCancel,
-    ChooseService(&'static str),
     WelcomeBack,
     LastfmToggle,
     LastfmSync,
@@ -824,8 +846,10 @@ pub enum Message {
     YtClearData,
     SyncMixedToYt(String),
     LibSourceFilter(&'static str),
+    ArtistFilter(ArtistSourceFilter),
     LibMinRating(u8),
     DeleteStatsRange(crate::history::DeleteRange),
+    DeleteVirtualAlbumMode(bool),
     ToggleAutostart,
     CacheMeasured(u64),
     ClearCache,
@@ -1118,6 +1142,7 @@ impl App {
             artist_lookup_done: HashSet::new(),
             merge_pick: None,
             artist_merged: HashMap::new(),
+            artist_source_filter: ArtistSourceFilter::All,
             saved_tracks: crate::overlay::SavedTracks::load(),
             metadata_overrides: crate::overlay::MetadataOverrides::load(),
             raw_tracks: HashMap::new(),
@@ -1381,6 +1406,11 @@ impl App {
                 Task::none()
             }
             Message::Wake => {
+                if winhit::take_session_ending() {
+                    // Log-off or shutdown may end the process without a close.
+                    log::info!("session ending: saving the queue, the history and waiting ratings");
+                    self.save_for_exit();
+                }
                 let _ = images::take_dirty();
                 // Media keys wake the window: act on them now, not at the next slow tick.
                 self.tick()
@@ -1440,17 +1470,13 @@ impl App {
                 self.refit();
                 Task::none()
             }
+            // The close button, or a close from outside: the Restart Manager
+            // of an installer, `CloseMainWindow`, or the end of the session
+            // (see `winhit`).
             Message::CloseRequested | Message::WindowClose => {
                 log::info!("closing: saving the queue, the history and waiting ratings");
-                // A rating the database refused is already in the journal; try
-                // once more so the next start finds it in the database itself.
-                if self.ratings.has_pending() {
-                    self.ratings.retry_pending();
-                }
-                self.flush_history();
-                self.save_queue(true);
+                self.save_for_exit();
                 self.ytmusic.shutdown();
-                crate::local::flush_index(Duration::from_secs(5));
                 iced::exit()
             }
             Message::FilesDropped(path) => {
@@ -1493,6 +1519,19 @@ impl App {
             Message::WindowMaximize => self.window.map_or_else(Task::none, window::toggle_maximize),
             other => self.update_more(other),
         }
+    }
+
+    /// What closing saves: the queue, the listening history, waiting ratings
+    /// and the local index. Also run when the session is about to end.
+    fn save_for_exit(&mut self) {
+        // A rating the database refused is already in the journal; try
+        // once more so the next start finds it in the database itself.
+        if self.ratings.has_pending() {
+            self.ratings.retry_pending();
+        }
+        self.flush_history();
+        self.save_queue(true);
+        crate::local::flush_index(Duration::from_secs(5));
     }
 
     /// The window's size or scale changed: refit the automatic zoom.

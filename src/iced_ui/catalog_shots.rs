@@ -347,7 +347,7 @@ fn catalog_shots_session_and_states() {
             app.page = crate::shared::Page::Home;
             app.welcome_step = None;
             save(&format!("{tag}-login"), size, &settle_with(&mut app, &mut renderer, size, None));
-            for step in 0..4 {
+            for step in 0..2 {
                 app.welcome_step = Some(step);
                 save(&format!("{tag}-welcome-{step}"), size, &settle_with(&mut app, &mut renderer, size, None));
             }

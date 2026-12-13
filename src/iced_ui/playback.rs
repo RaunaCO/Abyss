@@ -787,40 +787,7 @@ impl App {
                     }
                 }
                 crate::ytmusic::YtEvent::AuthChanged { logged_in, has_sapisid } => {
-                    let connected = logged_in && has_sapisid;
-                    let changed = {
-                        let mut s = self.settings.lock();
-                        if s.ytmusic_signed_in != connected {
-                            s.ytmusic_signed_in = connected;
-                            s.save();
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if connected && changed {
-                        {
-                            let mut s = self.settings.lock();
-                            s.ytmusic_account_key = Some(crate::ytmusic::cache::stable_account_key(None, None));
-                            s.ytmusic_account = None;
-                            s.ytmusic_picture = None;
-                            s.save();
-                        }
-                        self.ytmusic.hide_sign_in();
-                        self.notify_toast(crate::i18n::t("ytmusic.connected_toast"));
-                        tasks.push(self.load_yt_library());
-                        tasks.push(self.fetch_yt_account_profile());
-                    } else if !connected && changed {
-                        {
-                            let mut s = self.settings.lock();
-                            s.ytmusic_account_key = None;
-                            s.ytmusic_account = None;
-                            s.ytmusic_picture = None;
-                            s.save();
-                        }
-                        crate::ytmusic::cache::clear();
-                        self.clear_yt_likes();
-                    }
+                    tasks.extend(self.on_yt_auth_changed(logged_in, has_sapisid));
                 }
                 crate::ytmusic::YtEvent::WindowHidden => {}
             }
@@ -1561,6 +1528,54 @@ impl Media {
             let _ =
                 self.controls.set_playback(if playing { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
         }
+    }
+}
+
+impl App {
+    /// Handle a YouTube Music sign-in / sign-out transition from the WebView2 bridge.
+    pub(crate) fn on_yt_auth_changed(&mut self, logged_in: bool, has_sapisid: bool) -> Vec<Task<Message>> {
+        let mut tasks = Vec::new();
+        let connected = logged_in && has_sapisid;
+        let changed = {
+            let mut s = self.settings.lock();
+            if s.ytmusic_signed_in != connected {
+                s.ytmusic_signed_in = connected;
+                if connected {
+                    s.ytmusic_enabled = true;
+                    if s.preferred_service.is_empty() {
+                        s.preferred_service = "ytmusic".into();
+                    }
+                }
+                s.save();
+                true
+            } else {
+                false
+            }
+        };
+        if connected && changed {
+            {
+                let mut s = self.settings.lock();
+                s.ytmusic_account_key = Some(crate::ytmusic::cache::stable_account_key(None, None));
+                s.ytmusic_account = None;
+                s.ytmusic_picture = None;
+                s.save();
+            }
+            self.ytmusic.hide_sign_in();
+            self.notify_toast(crate::i18n::t("ytmusic.connected_toast"));
+            tasks.push(self.load_yt_library());
+            tasks.push(self.fetch_yt_account_profile());
+        } else if !connected && changed {
+            {
+                let mut s = self.settings.lock();
+                s.ytmusic_account_key = None;
+                s.ytmusic_account = None;
+                s.ytmusic_picture = None;
+                s.save();
+            }
+            crate::ytmusic::cache::clear();
+            self.clear_yt_likes();
+        }
+        tasks
     }
 }
 

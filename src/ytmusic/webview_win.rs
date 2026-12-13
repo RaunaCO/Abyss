@@ -647,8 +647,17 @@ fn start_webview2(
                 let req_handler = WebResourceRequestedEventHandler::create(Box::new(move |_wv, args| {
                     if block2.load(Ordering::Relaxed) {
                         if let Some(args) = args {
-                            if let Ok(resp) = unsafe { env_for_req.CreateWebResourceResponse(None, 204, w!("No Content"), w!("")) } {
-                                let _ = unsafe { args.SetResponse(&resp) };
+                            let allow_block = unsafe { args.Request() }
+                                .ok()
+                                .and_then(|req| {
+                                    let mut uri = PWSTR::null();
+                                    unsafe { req.Uri(&mut uri) }.ok().filter(|_| !uri.is_null()).map(|_| take_pwstr(uri))
+                                })
+                                .is_some_and(|uri| super::should_block_hidden_uri(&uri));
+                            if allow_block {
+                                if let Ok(resp) = unsafe { env_for_req.CreateWebResourceResponse(None, 204, w!("No Content"), w!("")) } {
+                                    let _ = unsafe { args.SetResponse(&resp) };
+                                }
                             }
                         }
                     }

@@ -1473,6 +1473,16 @@ fn album_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
         ));
         secondary.push(head_action(Icon::Edit, crate::i18n::t("overlay.edit_album"), false, Message::OpenEditAlbum(album.clone())));
         secondary.push(head_action(Icon::Artist, crate::i18n::t("artist.move_to_artist"), false, Message::OpenMoveAlbumToArtist(id)));
+        secondary.push(head_action(
+            Icon::Close,
+            crate::i18n::t("overlay.delete_album"),
+            false,
+            Message::OpenDialog(Dialog::ConfirmRemove(RemoveKind::VirtualAlbum {
+                album: album.clone(),
+                track_count: tracks.len(),
+                delete_tracks: false,
+            })),
+        ));
     } else if local {
         let open = Message::Local(super::local::LocalMsg::OpenSettings);
         secondary.push(head_action(Icon::Settings, crate::i18n::t("settings"), false, open));
@@ -1553,30 +1563,36 @@ fn album_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
 }
 
 fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
-    // A merged artist shows what all its sources know; otherwise the page of this one.
-    let a: &crate::tidal::ArtistPage = match (app.artist_merged.get(&id), app.artists.get(&id)) {
-        (Some((_, merged)), _) => merged,
-        (None, Some(Load::Ready(a))) => a,
-        _ => return whole_page_state(app, app.artists.get(&id)),
+    let source_opts = app.artist_source_options(id);
+    let active_filter = app.active_artist_filter(id);
+    let base_all = app.artist_page_for_filter(id, super::ArtistSourceFilter::All);
+    let filtered = app.artist_page_for_filter(id, active_filter);
+
+    // If the artist has not loaded at all yet, show the whole-page loading/error state.
+    let Some(page_for_header) = filtered.as_ref().or(base_all.as_ref()) else {
+        return whole_page_state(app, app.artists.get(&id));
     };
-    let tracks = &a.top_tracks;
-    let sources = app.artist_members(id).len();
+    let a = page_for_header;
+
+    let members = app.artist_members(id);
+    let sources = members.len();
     let is_pure_custom = crate::overlay::is_virtual_artist_id(a.artist.id) && sources <= 1;
+    let is_custom_view = is_pure_custom || active_filter == super::ArtistSourceFilter::InAbyss;
     let custom_id = app.custom_artist_id_for(id);
+    let tracks = &a.top_tracks;
     let follows = app.fav_artist_ids.contains(&a.artist.id);
     let artist_caps = app.providers.capabilities_for(a.artist.effective_source(), &app.settings.lock());
     let mut primary: Vec<Element<'_, Message>> = Vec::new();
-    if is_pure_custom {
+    if is_custom_view {
         let all_tracks = app.custom_artist_tracks(a.artist.id);
         if !all_tracks.is_empty() {
-            let shared = Arc::new(all_tracks);
             primary.push(widgets::prominent_pill(
                 crate::i18n::t("play"),
                 Some(Icon::Play),
                 page_tint(app),
-                Some(Message::PlayTracks(shared.clone(), 0)),
+                Some(Message::PlayAll(Source::Page)),
             ));
-            primary.push(pill(crate::i18n::t("shuffle"), Some(Icon::Shuffle), false, Some(Message::PlayShuffled(shared))));
+            primary.push(pill(crate::i18n::t("shuffle"), Some(Icon::Shuffle), false, Some(Message::ShuffleAll(Source::Page))));
         }
     } else {
         if !tracks.is_empty() {
@@ -1586,6 +1602,7 @@ fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
                 page_tint(app),
                 Some(Message::PlayAll(Source::Page)),
             ));
+            primary.push(pill(crate::i18n::t("shuffle"), Some(Icon::Shuffle), false, Some(Message::ShuffleAll(Source::Page))));
             if artist_caps.radio {
                 if let Some(first) =
                     tracks.first().filter(|t| app.providers.capabilities_for(t.effective_source(), &app.settings.lock()).radio)
@@ -1624,7 +1641,7 @@ fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
     if sources > 1 {
         secondary.insert(0, head_action(Icon::Link, crate::i18n::t("artist.not_same"), false, Message::SeparateArtist(a.artist.clone())));
     }
-    let featured = if is_pure_custom {
+    let featured = if is_custom_view {
         let total_tracks = app.custom_artist_tracks(a.artist.id).len();
         format!("{} · {}", widgets::albums_count_text(a.albums.len()), widgets::tracks_count_text(total_tracks))
     } else {
@@ -1636,12 +1653,11 @@ fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
     };
     // What the page is still waiting for: the search for the same artist elsewhere, or its page.
     let searching = app.artist_lookup_started.contains(&id) && !app.artist_lookup_done.contains(&id);
-    let loading_others = app.artist_members(id).iter().any(|m| matches!(app.artists.get(&m.id), Some(Load::Loading)));
+    let loading_others = members.iter().any(|m| matches!(app.artists.get(&m.id), Some(Load::Loading)));
     let merged_note: Option<String> = if searching {
         Some(crate::i18n::t("artist.searching_sources").to_string())
     } else if sources > 1 {
-        let names: Vec<String> = app
-            .artist_members(id)
+        let names: Vec<String> = members
             .iter()
             .map(|m| {
                 if crate::overlay::is_virtual_artist_id(m.id) {
@@ -1660,7 +1676,7 @@ fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
         None
     };
     let merged_note = merged_note.map(|s| text(s).size(theme::TYPE_LABEL).color(theme::text_secondary()));
-    let badge_el: Option<Element<'_, Message>> = if is_pure_custom {
+    let badge_el: Option<Element<'_, Message>> = if is_custom_view {
         Some(widgets::badge(crate::i18n::t("artist.in_abyss"), theme::text_secondary(), theme::ink(0.10)))
     } else {
         widgets::source_badge(a.artist.effective_source())
@@ -1681,9 +1697,43 @@ fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
         primary,
         secondary,
     );
-    let head_h = metrics.h();
+    let mut head_h = metrics.h();
     let mut c = column![head];
-    if is_pure_custom {
+
+    // Profile-wide source selector (All · TIDAL · YouTube Music · Local · In Abyss),
+    // shown only when this artist has more than one source.
+    if source_opts.len() > 1 {
+        let medium = super::font(iced::font::Weight::Medium);
+        let seg = segmented(
+            source_opts
+                .iter()
+                .map(|&opt| {
+                    let on = opt == active_filter;
+                    let label = match opt {
+                        super::ArtistSourceFilter::All => crate::i18n::t("library.source_all"),
+                        super::ArtistSourceFilter::InAbyss => crate::i18n::t("artist.in_abyss"),
+                        super::ArtistSourceFilter::Source(src) => app.providers.display_name_for(src),
+                    };
+                    let t = text(label)
+                        .size(12.5)
+                        .font(if on { widgets::semibold() } else { medium })
+                        .style(move |_| text::Style { color: Some(if on { theme::text() } else { theme::text_secondary() }) });
+                    (t.into(), on, Message::ArtistFilter(opt))
+                })
+                .collect(),
+        );
+        c = c.push(container(seg).padding(Padding { top: 4.0, bottom: 12.0, ..Default::default() }));
+        head_h += CTRL_H + 16.0;
+    }
+
+    // If the user picked a specific source whose page is still loading or failed,
+    // keep the header + selector visible and show the load state underneath.
+    if filtered.is_none() {
+        c = c.push(whole_page_state(app, app.artist_filter_load_state(id, active_filter)));
+        return c.into();
+    }
+
+    if is_custom_view {
         if !a.albums.is_empty() {
             let items: Vec<Item> = a.albums.iter().cloned().map(Item::Album).collect();
             c = c.push(shelf_panel(crate::i18n::t("albums").into(), &items, width));
@@ -1703,39 +1753,16 @@ fn artist_page(app: &App, id: u64, width: f32) -> Element<'_, Message> {
         c = c.push(section_title(crate::i18n::t("top_tracks")));
         c = c.push(track_list(app, tracks, None, head_h + widgets::SECTION_H, style, |_, t| MenuTarget::Track(t.clone())));
     }
-    let abyss_albums: Vec<Item> =
-        a.albums.iter().filter(|al| crate::overlay::is_virtual_album_id(al.id)).cloned().map(Item::Album).collect();
-    let real_albums: Vec<Album> = a.albums.iter().filter(|al| !crate::overlay::is_virtual_album_id(al.id)).cloned().collect();
+    // Unified shelves across sources (identity::merge_pages already deduplicates).
     for (t, list) in [
-        (crate::i18n::t("albums"), &real_albums),
+        (crate::i18n::t("albums"), &a.albums),
         (crate::i18n::t("eps_and_singles"), &a.singles),
         (crate::i18n::t("appears_on"), &a.appears_on),
     ] {
-        // On a merged artist each shelf says where its albums come from: the leading source's own
-        // first, then what only the other sources have.
-        let lead = a.artist.effective_source();
-        let mut sources_in_list: Vec<crate::tidal::Source> = vec![lead];
-        for album in list.iter() {
-            if !sources_in_list.contains(&album.effective_source()) {
-                sources_in_list.push(album.effective_source());
-            }
+        if !list.is_empty() {
+            let items: Vec<Item> = list.iter().cloned().map(Item::Album).collect();
+            c = c.push(shelf_panel(t.to_string(), &items, width));
         }
-        for src in sources_in_list {
-            let items: Vec<Item> =
-                list.iter().filter(|al| sources == 1 || al.effective_source() == src).cloned().map(Item::Album).collect();
-            if items.is_empty() {
-                continue;
-            }
-            let title =
-                if sources > 1 && src != lead { format!("{t} \u{b7} {}", app.providers.display_name_for(src)) } else { t.to_string() };
-            c = c.push(shelf_panel(title, &items, width));
-            if sources == 1 {
-                break;
-            }
-        }
-    }
-    if !abyss_albums.is_empty() {
-        c = c.push(shelf_panel(crate::i18n::t("artist.in_abyss").into(), &abyss_albums, width));
     }
     if !a.similar.is_empty() {
         c = c.push(shelf_panel(
@@ -2095,15 +2122,17 @@ fn library_bar<'a>(app: &'a App, section: &'static str) -> Element<'a, Message> 
 }
 
 /// A segmented control (GPUI's `library::segmented`): one 32 px surface with
-/// the active option lifted inside it; each option is its content and 10 px
-/// on each side (the callers size the content to GPUI's minimum widths).
+/// a single lifted pill that glides horizontally between options over
+/// [`super::motion::CONTROL`]. Zero redraws when idle.
 fn segmented<'a>(options: Vec<(Element<'a, Message>, bool, Message)>) -> Element<'a, Message> {
     let inner = theme::concentric(9.0, 4.0);
+    let count = options.len();
+    let active = options.iter().position(|(_, on, _)| *on).unwrap_or(0);
     let parts: Vec<Element<'a, Message>> = options
         .into_iter()
         .map(|(content, on, msg)| {
-            // GPUI `library` segments: the selection glides over `CONTROL`,
-            // the hover wash (ink 5 %) fades in where nothing is selected.
+            // The sliding pill below paints `control_active()`; buttons only paint
+            // a subtle hover wash on inactive segments.
             let b = button(container(content).center_y(Length::Fill))
                 .height(Length::Fill)
                 .width(Length::Shrink)
@@ -2111,9 +2140,7 @@ fn segmented<'a>(options: Vec<(Element<'a, Message>, bool, Message)>) -> Element
                 .style(move |_, _| {
                     let p = super::wash::phase();
                     button::Style {
-                        background: Some(
-                            super::wash::mix(theme::ink(0.05 * p.hover * (1.0 - p.active)), theme::control_active(), p.active).into(),
-                        ),
+                        background: Some(theme::ink(0.05 * p.hover * (1.0 - p.active)).into()),
                         text_color: theme::text(),
                         border: Border { radius: inner.into(), ..Default::default() },
                         ..Default::default()
@@ -2123,7 +2150,8 @@ fn segmented<'a>(options: Vec<(Element<'a, Message>, bool, Message)>) -> Element
             super::wash::track(b).active(on).into()
         })
         .collect();
-    container(row(parts).spacing(2).height(Length::Fill))
+    let strip = Element::new(SlidingSegments { content: row(parts).spacing(2).height(Length::Fill).into(), active, count, radius: inner });
+    container(strip)
         .height(CTRL_H)
         .padding(3)
         .style(|_| container::Style {
@@ -2132,6 +2160,170 @@ fn segmented<'a>(options: Vec<(Element<'a, Message>, bool, Message)>) -> Element
             ..Default::default()
         })
         .into()
+}
+
+struct SegmentSlideState {
+    selected: usize,
+    count: usize,
+    x: super::motion::Anim,
+    w: super::motion::Anim,
+    initialized: bool,
+}
+
+struct SlidingSegments<'a> {
+    content: Element<'a, Message>,
+    active: usize,
+    count: usize,
+    radius: f32,
+}
+
+impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for SlidingSegments<'_> {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<SegmentSlideState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(SegmentSlideState {
+            selected: self.active,
+            count: self.count,
+            x: super::motion::Anim::still(0.0),
+            w: super::motion::Anim::still(0.0),
+            initialized: false,
+        })
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        if tree.tag == iced::advanced::widget::tree::Tag::of::<SegmentSlideState>() {
+            let state = tree.state.downcast_mut::<SegmentSlideState>();
+            if state.count != self.count {
+                state.count = self.count;
+                state.selected = self.active;
+                state.initialized = false;
+            }
+        }
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let node = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        if let Some(child) = node.children().get(self.active) {
+            let b = child.bounds();
+            let state = tree.state.downcast_mut::<SegmentSlideState>();
+            let now = std::time::Instant::now();
+            if !state.initialized {
+                state.x = super::motion::Anim::still(b.x);
+                state.w = super::motion::Anim::still(b.width);
+                state.selected = self.active;
+                state.initialized = true;
+            } else if state.selected != self.active {
+                state.selected = self.active;
+                state.x.go(b.x, super::motion::CONTROL, now);
+                state.w.go(b.width, super::motion::CONTROL, now);
+            } else if state.x.done_at(now) && state.w.done_at(now) {
+                state.x = super::motion::Anim::still(b.x);
+                state.w = super::motion::Anim::still(b.width);
+            }
+        }
+        node
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(at)) = event {
+            let state = tree.state.downcast_ref::<SegmentSlideState>();
+            if state.initialized && (!state.x.done_at(*at) || !state.w.done_at(*at)) {
+                shell.request_redraw_at(*at + super::motion::frame_interval());
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        if let Some(ab) = layout.children().nth(self.active).map(|l| l.bounds()) {
+            let state = tree.state.downcast_ref::<SegmentSlideState>();
+            let now = std::time::Instant::now();
+            let (px, pw) =
+                if state.initialized { (layout.bounds().x + state.x.value_at(now), state.w.value_at(now)) } else { (ab.x, ab.width) };
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds: iced::Rectangle { x: px.round(), y: ab.y.round(), width: pw.round(), height: ab.height.round() },
+                    border: Border { radius: self.radius.into(), ..Default::default() },
+                    shadow: Default::default(),
+                    snap: true,
+                },
+                theme::control_active(),
+            );
+        }
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
 }
 
 /// A control of the Library bar's surface: ink fill, faint edge, 9 px
@@ -3316,6 +3508,11 @@ pub fn dialog_overlay<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Messa
             note(crate::i18n::text("account.signout_explanation", &[service()])),
             crate::i18n::t("sign_out").into(),
         ),
+        Dialog::ConfirmYtResetSignIn => (
+            crate::i18n::t("ytmusic.reset_sign_in_title").into(),
+            note(crate::i18n::t("ytmusic.reset_sign_in_body").to_string()),
+            crate::i18n::t("ytmusic.reset_sign_in_confirm").into(),
+        ),
         Dialog::DeleteStats(range) => {
             use crate::history::DeleteRange;
             let opt = |r: DeleteRange, key: &'static str| pill(crate::i18n::t(key), None, *range == r, Some(Message::DeleteStatsRange(r)));
@@ -3335,6 +3532,22 @@ pub fn dialog_overlay<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Messa
             let body =
                 column![choices, note(extra.to_string()), note(crate::i18n::t("replay.delete_keeps_ratings").to_string())].spacing(12);
             (crate::i18n::t("replay.delete_stats").into(), body.into(), crate::i18n::t("delete").into())
+        }
+        Dialog::ConfirmRemove(RemoveKind::VirtualAlbum { album, track_count, delete_tracks }) => {
+            let opt = |also: bool, key: &'static str| {
+                pill(crate::i18n::t(key), None, *delete_tracks == also, Some(Message::DeleteVirtualAlbumMode(also)))
+            };
+            let choices = row![opt(false, "overlay.delete_album_only"), opt(true, "overlay.delete_album_and_tracks"),]
+                .spacing(8)
+                .wrap()
+                .vertical_spacing(8);
+            let desc = if *delete_tracks {
+                crate::i18n::text("overlay.delete_album_and_tracks_desc", &[album.title.clone(), track_count.to_string()])
+            } else {
+                crate::i18n::text("overlay.delete_album_only_desc", std::slice::from_ref(&album.title))
+            };
+            let body = column![choices, note(desc)].spacing(12);
+            (crate::i18n::t("overlay.delete_album").into(), body.into(), crate::i18n::t("delete").into())
         }
         Dialog::ConfirmRemove(k) => {
             let (title, what, button) = match k {
@@ -3387,6 +3600,7 @@ pub fn dialog_overlay<'a>(app: &'a App, dialog: &'a Dialog) -> Element<'a, Messa
                     let svc = app.providers.display_name_for(a.effective_source()).to_string();
                     (crate::i18n::t("unfollow"), crate::i18n::text("unfollow_in", &[a.name.clone(), svc]), crate::i18n::t("unfollow"))
                 }
+                RemoveKind::VirtualAlbum { .. } => unreachable!(),
             };
             (title.into(), note(what), button.into())
         }
@@ -3454,76 +3668,178 @@ fn service() -> String {
 
 // ----------------------------------------------------------------- session screens
 
+/// Shared three-card source picker used by Step 2 of the welcome guide and by
+/// `login_screen` when no source is connected yet. Lays out side-by-side when
+/// wide (>= 900 px) and stacks vertically at 850 px and narrower so every card
+/// stays legible in both themes.
+fn source_cards<'a>(app: &'a App, wide_cards: bool, show_local_only_continue: bool) -> Element<'a, Message> {
+    let (tidal_connected, yt_connected, yt_account) = {
+        let s = app.settings.lock();
+        (app.signed_in || s.signed_in(), s.ytmusic_enabled && s.ytmusic_signed_in, s.ytmusic_account.clone())
+    };
+    let card_box =
+        |icon: Icon, title: &'static str, subtitle: &'static str, active: bool, body: Element<'a, Message>| -> Element<'a, Message> {
+            let head = row![
+                container(super::icons::icon(icon, 20.0, if active { theme::accent() } else { theme::text() }))
+                    .width(38)
+                    .height(38)
+                    .center(38)
+                    .style(move |_| container::Style {
+                        background: Some(if active { theme::accent_dim() } else { theme::ink(0.06) }.into()),
+                        border: Border { radius: 10.0.into(), ..Default::default() },
+                        ..Default::default()
+                    }),
+                column![
+                    text(title).size(16).font(widgets::semibold()).color(theme::text()),
+                    text(subtitle).size(13).line_height(text::LineHeight::Absolute(18.0.into())).color(theme::text_secondary()),
+                ]
+                .spacing(2),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            let c = container(column![head, body].spacing(if wide_cards { 14 } else { 10 }))
+                .width(if wide_cards { Length::FillPortion(1) } else { Length::Fill })
+                .padding(if wide_cards { 18 } else { 14 })
+                .style(move |_| container::Style {
+                    background: Some(theme::ink(0.035).into()),
+                    border: Border {
+                        color: if active { theme::accent() } else { theme::divider() },
+                        width: if active { 1.5 } else { 1.0 },
+                        radius: 14.0.into(),
+                    },
+                    ..Default::default()
+                });
+            c.into()
+        };
+
+    let risk_note = || {
+        text(crate::i18n::t("welcome.risk_short")).size(11.5).line_height(text::LineHeight::Absolute(16.0.into())).color(theme::text_dim())
+    };
+    let status_ok = |label: String| text(label).size(13).font(widgets::semibold()).color(theme::accent());
+
+    // 1. TIDAL card (shows device code inline inside the card when LoginState::Waiting).
+    let tidal_body: Element<'_, Message> = if tidal_connected {
+        column![status_ok(crate::i18n::t("welcome.connected").to_string()), risk_note()].spacing(10).into()
+    } else {
+        match &app.login {
+            super::LoginState::Starting => {
+                column![container(widgets::loading_dots()).width(Length::Fill).height(36).center(Length::Fill), risk_note(),]
+                    .spacing(10)
+                    .into()
+            }
+            super::LoginState::Waiting(code) => column![
+                text(crate::i18n::t("login.confirm_code")).size(12.5).color(theme::text_secondary()),
+                text(code.user_code.clone()).size(28).font(widgets::bold()).color(theme::accent()),
+                text(code.verification_uri.clone()).size(11.5).color(theme::text_dim()),
+                text(crate::i18n::t("waiting_for_confirmation")).size(12).color(theme::text_secondary()),
+                row![
+                    pill(crate::i18n::t("reopen_browser"), None, false, Some(Message::OpenUrl(code.verification_uri.clone()))),
+                    pill(crate::i18n::t("cancel"), None, false, Some(Message::CancelLogin)),
+                ]
+                .spacing(8)
+                .wrap()
+                .vertical_spacing(8),
+                risk_note(),
+            ]
+            .spacing(8)
+            .into(),
+            state => {
+                let mut col = column![pill(crate::i18n::t("sign_in_to_tidal"), Some(Icon::Link), true, Some(Message::StartLogin))];
+                if let super::LoginState::Failed(e) = state {
+                    col = col.push(text(e.clone()).size(12).color(theme::danger()));
+                }
+                col.push(risk_note()).spacing(10).into()
+            }
+        }
+    };
+    let tidal_card =
+        card_box(Icon::Library, crate::i18n::t("welcome.tidal"), crate::i18n::t("welcome.tidal_desc"), tidal_connected, tidal_body);
+
+    // 2. YouTube Music card.
+    let yt_body: Element<'_, Message> = if yt_connected {
+        let label = match yt_account.as_deref().filter(|n| !n.trim().is_empty()) {
+            Some(name) => format!("{} · {name}", crate::i18n::t("welcome.connected")),
+            None => crate::i18n::t("welcome.connected").to_string(),
+        };
+        column![status_ok(label), risk_note()].spacing(10).into()
+    } else {
+        column![
+            row![
+                pill(crate::i18n::t("ytmusic.sign_in"), Some(Icon::Link), true, Some(Message::YtSignIn)),
+                pill(crate::i18n::t("ytmusic.reset_sign_in"), None, false, Some(Message::OpenDialog(Dialog::ConfirmYtResetSignIn)),),
+            ]
+            .spacing(8)
+            .wrap()
+            .vertical_spacing(8),
+            risk_note(),
+        ]
+        .spacing(10)
+        .into()
+    };
+    let yt_card = card_box(Icon::Radio, crate::i18n::t("ytmusic.title"), crate::i18n::t("welcome.yt_desc"), yt_connected, yt_body);
+
+    // 3. Music on this PC card.
+    let local_active = !app.local_tracks.is_empty();
+    let mut local_col = column![];
+    if app.local_busy {
+        local_col = local_col.push(text(crate::i18n::t("adding_to_your_library")).size(13).color(theme::text_secondary()));
+    } else if !app.local_tracks.is_empty() {
+        local_col = local_col.push(status_ok(widgets::tracks_count_text(app.local_tracks.len())));
+    }
+    let mut local_btn_list: Vec<Element<'_, Message>> = vec![
+        pill(crate::i18n::t("add_music_folder"), Some(Icon::Upload), !local_active, Some(Message::ChooseLocal(true))),
+        pill(crate::i18n::t("add_audio_files"), Some(Icon::Track), false, Some(Message::ChooseLocal(false))),
+    ];
+    if show_local_only_continue && !local_active {
+        local_btn_list.push(pill(crate::i18n::t("library.open_local"), None, false, Some(Message::UseLocalOnly)));
+    }
+    let local_btns = row(local_btn_list).spacing(8).wrap().vertical_spacing(8);
+    local_col = local_col.push(local_btns).spacing(10);
+    let local_card =
+        card_box(Icon::Track, crate::i18n::t("welcome.local"), crate::i18n::t("welcome.local_desc"), local_active, local_col.into());
+
+    if wide_cards {
+        row![tidal_card, yt_card, local_card].spacing(14).width(Length::Fill).into()
+    } else {
+        column![tidal_card, yt_card, local_card].spacing(10).width(Length::Fill).into()
+    }
+}
+
 pub fn login_screen(app: &App) -> Element<'_, Message> {
-    // As GPUI's `login_screen`: the mark and the name beside (or over) a
-    // glass panel 22 px inside, its parts 16 px apart.
-    let wide = app.viewport.width >= 920.0;
-    let secondary = |s: &str| text(s.to_string()).size(theme::TYPE_BODY).color(theme::text_secondary());
-    let body: Element<'_, Message> = match &app.login {
-        super::LoginState::Starting => container(widgets::loading_dots()).width(Length::Fill).height(64).center(Length::Fill).into(),
-        super::LoginState::Waiting(code) => column![
-            secondary(crate::i18n::t("login.confirm_code")),
-            text(code.user_code.clone()).size(40).font(widgets::bold()).color(theme::accent()),
-            text(code.verification_uri.clone()).size(13).color(theme::text_dim()),
-            pill(crate::i18n::t("reopen_browser"), None, false, Some(Message::OpenUrl(code.verification_uri.clone()))),
-            text(crate::i18n::t("waiting_for_confirmation")).size(13).color(theme::text_secondary()),
-            pill(crate::i18n::t("cancel"), None, false, Some(Message::CancelLogin)),
+    let wide = app.viewport.width >= 900.0;
+    let mark = iced::widget::image(super::images::logo()).width(if wide { 56 } else { 44 }).height(if wide { 56 } else { 44 });
+    let brand = row![
+        mark,
+        column![
+            text(crate::i18n::t("app.name")).size(if wide { 30 } else { 24 }).font(widgets::bold()).color(theme::text()),
+            text(crate::i18n::t("login.choose_source")).size(14).color(theme::text_secondary()),
         ]
-        .spacing(16)
-        .align_x(Alignment::Center)
-        .into(),
-        state => column![
-            secondary(crate::i18n::t("login.choose_source")),
-            pill(crate::i18n::t("sign_in_to_tidal"), Some(Icon::Link), true, Some(Message::StartLogin)),
-            pill(crate::i18n::t("ytmusic.sign_in"), Some(Icon::Link), false, Some(Message::YtSignIn)),
-            pill(crate::i18n::t("library.open_local"), Some(Icon::Track), false, Some(Message::UseLocalOnly)),
-        ]
-        .push(match state {
-            super::LoginState::Failed(e) => Some(text(e.clone()).size(13).color(theme::danger())),
-            _ => None,
-        })
-        .spacing(14)
-        .align_x(Alignment::Center)
-        .into(),
-    };
-    let panel = super::liquid_glass::glass(container(body).padding(22), super::liquid_glass::PANEL_R).shadow(theme::popover_shadow());
-    let mark = iced::widget::image(super::images::logo()).width(if wide { 74 } else { 46 }).height(if wide { 74 } else { 46 });
-    let names = column![
-        text(crate::i18n::t("app.name")).size(36).font(widgets::bold()).color(theme::text()),
-        text(crate::i18n::t("app.tagline")).size(11).color(theme::text_secondary()),
+        .spacing(4),
     ]
-    .align_x(if wide { Alignment::Center } else { Alignment::Start });
-    let brand: Element<'_, Message> = if wide {
-        column![mark, names].spacing(12).align_x(Alignment::Center).into()
-    } else {
-        row![mark, names].spacing(12).align_y(Alignment::Center).into()
-    };
-    let layout: Element<'_, Message> = if wide {
-        row![brand, panel].spacing(32).align_y(Alignment::Center).into()
-    } else {
-        column![brand, panel].spacing(18).align_x(Alignment::Center).into()
-    };
-    container(layout)
+    .spacing(14)
+    .align_y(Alignment::Center);
+    let inner =
+        scrollable(column![brand, source_cards(app, wide, true)].spacing(22).padding(if wide { 32 } else { 20 })).style(scroll_style);
+    let panel = super::liquid_glass::glass(container(inner).max_width(if wide { 960 } else { 760 }), super::liquid_glass::PANEL_R)
+        .shadow(theme::popover_shadow());
+    container(panel)
         .center(Length::Fill)
-        .padding([0, 20])
+        .padding(if wide { 32 } else { 16 })
         .style(|_| container::Style { background: Some(theme::bg().into()), text_color: Some(theme::text()), ..Default::default() })
         .into()
 }
 
 pub fn welcome(app: &App) -> Element<'_, Message> {
-    // As GPUI's `onboarding::render`: a 760 px panel (40 px inside when wide),
-    // a four-part progress line, the step, a 28 px title over 16 px text, the
-    // step's content and the buttons under a rule.
-    let step = app.welcome_step.unwrap_or(0).min(3);
-    let wide = app.viewport.width >= 850.0;
-    let title_key = ["welcome.title", "welcome.service", "welcome.language", "welcome.library"][step];
-    let desc_key = ["welcome.intro", "welcome.service_help", "interface_language", "welcome.library_help"][step];
-    let lead = |s: String, lh: f32| text(s).size(16).line_height(text::LineHeight::Absolute(lh.into())).color(theme::text_secondary());
-    // A choice card: 16 px inside, 12 px corners, a 2 px edge (accent when chosen).
-    let choice = |label: &'static str, selected: bool, msg: Message| -> Element<'_, Message> {
-        // The hover and the choice glide in as GPUI's `interact` (see `wash`).
+    // Two-step onboarding: (1) welcome & language; (2) "Where is your music?" with three source cards.
+    let step = app.welcome_step.unwrap_or(0).min(1);
+    let wide_panel = app.viewport.width >= 850.0;
+    let wide_cards = app.viewport.width >= 900.0;
+    let title_key = ["welcome.title", "welcome.service"][step];
+    let desc_key = ["welcome.intro", "welcome.service_help"][step];
+    let lead = |s: String, lh: f32| text(s).size(15).line_height(text::LineHeight::Absolute(lh.into())).color(theme::text_secondary());
+    let lang_choice = |label: &'static str, selected: bool, msg: Message| -> Element<'_, Message> {
         let b = button(text(label).size(theme::TYPE_BODY).font(widgets::semibold()))
-            .padding(16)
+            .padding([10, 16])
             .style(|_, _| {
                 let p = super::wash::phase();
                 button::Style {
@@ -3541,69 +3857,30 @@ pub fn welcome(app: &App) -> Element<'_, Message> {
         super::wash::track(b).active(selected).into()
     };
     let body: Element<'_, Message> = match step {
-        0 => column![
-            iced::widget::image(super::images::logo()).width(100).height(100),
-            lead(crate::i18n::t("about.unofficial_notice").into(), 25.0)
-        ]
-        .spacing(18)
-        .into(),
-        1 => {
-            let pref = app.settings.lock().preferred_service.clone();
-            let choices = row![
-                choice(crate::i18n::t("welcome.tidal"), pref == "tidal" || pref.is_empty(), Message::ChooseService("tidal")),
-                choice(crate::i18n::t("ytmusic.title"), pref == "ytmusic", Message::ChooseService("ytmusic")),
-                choice(crate::i18n::t("welcome.local"), pref == "local", Message::ChooseService("local")),
-            ]
-            .spacing(12)
-            .wrap();
-            // The account risk, shown when choosing a streaming source (TIDAL or YouTube Music).
-            let risk = (pref != "local").then(|| {
-                container(
-                    column![
-                        text(crate::i18n::t("welcome.risk_title")).size(theme::TYPE_BODY).font(widgets::semibold()).color(theme::text()),
-                        text(crate::i18n::t("welcome.risk_body"))
-                            .size(14)
-                            .line_height(text::LineHeight::Absolute(22.0.into()))
-                            .color(theme::text_secondary()),
-                    ]
-                    .spacing(8),
-                )
-                .width(Length::Fill)
-                .padding(16)
-                .style(|_| container::Style {
-                    background: Some(theme::ink(0.04).into()),
-                    border: Border { color: theme::divider(), width: 1.0, radius: 12.0.into() },
-                    ..Default::default()
-                })
-            });
-            column![choices].push(risk).spacing(18).into()
-        }
-        2 => {
+        0 => {
             let selected = app.settings.lock().language.clone();
             let options = std::iter::once((None, crate::i18n::t("system")))
                 .chain(crate::i18n::LANGUAGES.iter().map(|(code, name)| (Some(*code), *name)))
-                .map(|(code, name)| choice(name, selected.as_deref() == code, Message::SetLanguage(code.map(str::to_string))));
-            row(options).spacing(10).wrap().vertical_spacing(10).into()
-        }
-        _ => column![
-            row![
-                pill(crate::i18n::t("add_music_folder"), Some(Icon::Upload), true, Some(Message::ChooseLocal(true))),
-                pill(crate::i18n::t("add_audio_files"), Some(Icon::Track), false, Some(Message::ChooseLocal(false)))
+                .map(|(code, name)| lang_choice(name, selected.as_deref() == code, Message::SetLanguage(code.map(str::to_string))));
+            column![
+                row![
+                    iced::widget::image(super::images::logo()).width(64).height(64),
+                    lead(crate::i18n::t("about.unofficial_notice").into(), 22.0),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center),
+                column![
+                    text(crate::i18n::t("interface_language")).size(13).font(widgets::semibold()).color(theme::text_secondary()),
+                    row(options).spacing(8).wrap().vertical_spacing(8),
+                ]
+                .spacing(10),
             ]
-            .spacing(12)
-            .wrap(),
-            text(if app.local_busy {
-                crate::i18n::t("adding_to_your_library").to_string()
-            } else {
-                crate::i18n::text("welcome.imported", &[app.local_tracks.len().to_string()])
-            })
-            .size(14)
-            .color(theme::text_secondary()),
-        ]
-        .spacing(18)
-        .into(),
+            .spacing(20)
+            .into()
+        }
+        _ => source_cards(app, wide_cards, false),
     };
-    let progress = row((0..4).map(|i| {
+    let progress = row((0..2).map(|i| {
         container(Space::new().width(Length::Fill).height(4))
             .width(Length::FillPortion(1))
             .style(move |_| container::Style {
@@ -3618,7 +3895,7 @@ pub fn welcome(app: &App) -> Element<'_, Message> {
     let buttons = row![pill(crate::i18n::t("welcome.skip"), None, false, Some(Message::WelcomeSkip)), Space::new().width(Length::Fill)]
         .push((step > 0).then(|| pill(crate::i18n::t("previous"), Some(Icon::Back), false, Some(Message::WelcomeBack))))
         .push(pill(
-            if step == 3 { crate::i18n::t("welcome.finish") } else { crate::i18n::t("next") },
+            if step == 1 { crate::i18n::t("welcome.finish") } else { crate::i18n::t("next") },
             Some(Icon::Forward),
             true,
             Some(Message::WelcomeNext),
@@ -3631,19 +3908,19 @@ pub fn welcome(app: &App) -> Element<'_, Message> {
                 progress,
                 text(crate::i18n::text("welcome.step", &[(step + 1).to_string()])).size(theme::TYPE_LABEL).color(theme::text_secondary()),
                 column![
-                    text(crate::i18n::t(title_key)).size(28).font(widgets::bold()).color(theme::text()),
-                    lead(crate::i18n::t(desc_key).into(), 24.0),
+                    text(crate::i18n::t(title_key)).size(if wide_panel { 26 } else { 22 }).font(widgets::bold()).color(theme::text()),
+                    lead(crate::i18n::t(desc_key).into(), 22.0),
                     body
                 ]
                 .spacing(12),
-                column![rule, buttons].spacing(20),
+                column![rule, buttons].spacing(if wide_cards { 18 } else { 14 }),
             ]
-            .spacing(24)
-            .padding(if wide { 40 } else { 24 }),
+            .spacing(if wide_cards { 20 } else { 14 })
+            .padding(if wide_cards { 32 } else { 20 }),
         )
         .style(scroll_style),
     )
-    .max_width(760)
+    .max_width(if step == 1 && wide_cards { 960 } else { 760 })
     .style(|_| container::Style {
         background: Some(theme::popover().into()),
         border: Border { color: theme::popover_border(), width: 1.0, radius: 20.0.into() },
@@ -3652,7 +3929,7 @@ pub fn welcome(app: &App) -> Element<'_, Message> {
     });
     container(panel)
         .center(Length::Fill)
-        .padding(if wide { 40 } else { 16 })
+        .padding(if wide_panel { 32 } else { 14 })
         .style(|_| container::Style { background: Some(theme::frame().into()), text_color: Some(theme::text()), ..Default::default() })
         .into()
 }
